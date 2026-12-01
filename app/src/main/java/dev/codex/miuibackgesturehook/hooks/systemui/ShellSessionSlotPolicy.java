@@ -1,12 +1,15 @@
 package dev.codex.miuibackgesturehook.hooks.systemui;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
-import java.util.function.Predicate;
 
 final class ShellSessionSlotPolicy {
     enum Action {
-        KEEP,
+        READY,
         COMPLETE_PENDING,
         RETIRE_ABANDONED,
         FAIL_CLOSED
@@ -15,41 +18,63 @@ final class ShellSessionSlotPolicy {
     private ShellSessionSlotPolicy() {
     }
 
-    static Action beforeNewPhysicalStream(
-            boolean hasSession, long sessionStreamId, long nextStreamId,
+    static Action beforeShellStart(
+            boolean hasSession, boolean olderStream,
             boolean completionConsumed, boolean releaseQueued,
             boolean awaitingStockCleanup, boolean shellStartInFlight,
             boolean shellOwnerUncertain, boolean sessionOwnerCurrent) {
-        if (hasSession && completionConsumed) {
-            return Action.COMPLETE_PENDING;
-        }
         if (shellStartInFlight || shellOwnerUncertain) {
             return Action.FAIL_CLOSED;
         }
-        if (!hasSession || sessionStreamId == nextStreamId) {
-            return Action.KEEP;
+        if (!hasSession) {
+            return Action.READY;
         }
-        if (releaseQueued || awaitingStockCleanup || !sessionOwnerCurrent) {
+        if (completionConsumed) {
+            return Action.COMPLETE_PENDING;
+        }
+        if (!olderStream || releaseQueued || awaitingStockCleanup || !sessionOwnerCurrent) {
             return Action.FAIL_CLOSED;
         }
         return Action.RETIRE_ABANDONED;
     }
 
-    static boolean recover(AtomicBoolean releaseQueued, Predicate<Runnable> runOnOwner,
-                           BooleanSupplier canClearSlot, Runnable clearSlot) {
-        AtomicBoolean pending = new AtomicBoolean(true);
+    static void enqueueRecovery(AtomicBoolean queued, Executor owner,
+                                BooleanSupplier isStillEligible, BooleanSupplier isShellReady,
+                                Runnable complete) {
+        if (!queued.compareAndSet(false, true)) {
+            return;
+        }
         try {
-            return runOnOwner.test(() -> {
-                if (!pending.compareAndSet(true, false) || releaseQueued.get()) {
-                    return;
-                }
-                if (canClearSlot.getAsBoolean() && !releaseQueued.get()) {
-                    clearSlot.run();
+            owner.execute(() -> {
+                try {
+                    if (isStillEligible.getAsBoolean() && isShellReady.getAsBoolean()
+                            && isStillEligible.getAsBoolean()) {
+                        complete.run();
+                    }
+                } finally {
+                    queued.set(false);
                 }
             });
-        } finally {
-            // A failed blocking wait can leave its runnable posted on the owner.
-            pending.set(false);
+        } catch (RuntimeException failure) {
+            queued.set(false);
+            throw failure;
+        }
+    }
+
+    // Access is guarded by the driver's lifecycle lock.
+    static final class UncertainOwners {
+        private final Set<Object> pending = Collections.newSetFromMap(new IdentityHashMap<>());
+
+        void mark(Object owner) {
+            pending.add(owner);
+        }
+
+        boolean resolve(Object owner) {
+            return pending.remove(owner);
+        }
+
+        boolean hasPending() {
+            return !pending.isEmpty();
         }
     }
 }

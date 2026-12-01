@@ -6,41 +6,41 @@ import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
 
+import java.util.ArrayDeque;
+import java.util.Queue;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 public class ShellSessionSlotPolicyTest {
     @Test
     public void laterStreamCanRecoverAfterBusyShellBecomesIdle() {
-        AtomicBoolean releaseQueued = new AtomicBoolean();
+        AtomicBoolean recoveryQueued = new AtomicBoolean();
         AtomicBoolean slotOccupied = new AtomicBoolean(true);
         AtomicBoolean shellReady = new AtomicBoolean();
-        Runnable clearSlot = () -> slotOccupied.set(false);
+        Queue<Runnable> shell = new ArrayDeque<>();
+        Runnable request = () -> ShellSessionSlotPolicy.enqueueRecovery(recoveryQueued,
+                shell::add, slotOccupied::get, shellReady::get, () -> slotOccupied.set(false));
 
-        ShellSessionSlotPolicy.recover(releaseQueued, this::runOnOwner, shellReady::get, clearSlot);
+        request.run();
+        shell.remove().run();
         assertTrue(slotOccupied.get());
-        assertFalse(releaseQueued.get());
 
         shellReady.set(true);
-        ShellSessionSlotPolicy.recover(releaseQueued, this::runOnOwner, shellReady::get, clearSlot);
+        request.run();
+        assertTrue(slotOccupied.get());
+        shell.remove().run();
         assertFalse(slotOccupied.get());
-        assertFalse(releaseQueued.get());
     }
 
     @Test
-    public void taskDeliveredAfterFailedWaitCannotInspectOrClearSlot() {
-        AtomicBoolean releaseQueued = new AtomicBoolean();
-        AtomicReference<Runnable> postedTask = new AtomicReference<>();
-        Runnable unexpectedAction = () -> { throw new AssertionError("Late recovery acted"); };
+    public void delayedRecoveryDoesNotInspectAReplacedOwner() {
+        AtomicBoolean ownerCurrent = new AtomicBoolean(true);
+        Queue<Runnable> shell = new ArrayDeque<>();
+        ShellSessionSlotPolicy.enqueueRecovery(new AtomicBoolean(), shell::add, ownerCurrent::get,
+                () -> { throw new AssertionError("Late recovery inspected Shell"); },
+                () -> { throw new AssertionError("Late recovery completed a replaced owner"); });
 
-        assertFalse(ShellSessionSlotPolicy.recover(releaseQueued, task -> {
-            postedTask.set(task);
-            return false;
-        }, () -> { throw new AssertionError("Late recovery inspected Shell"); },
-                unexpectedAction));
-
-        postedTask.get().run();
-        assertFalse(releaseQueued.get());
+        ownerCurrent.set(false);
+        shell.remove().run();
     }
 
     @Test
@@ -48,7 +48,8 @@ public class ShellSessionSlotPolicyTest {
         AtomicBoolean releaseQueued = new AtomicBoolean();
         AtomicBoolean slotOccupied = new AtomicBoolean(true);
 
-        ShellSessionSlotPolicy.recover(releaseQueued, this::runOnOwner, () -> {
+        ShellSessionSlotPolicy.enqueueRecovery(new AtomicBoolean(), Runnable::run,
+                () -> !releaseQueued.get(), () -> {
             releaseQueued.set(true);
             return true;
         }, () -> slotOccupied.set(false));
@@ -64,14 +65,9 @@ public class ShellSessionSlotPolicyTest {
                         true, false, false));
     }
 
-    private boolean runOnOwner(Runnable task) {
-        task.run();
-        return true;
-    }
-
     @Test
     public void keepsCurrentSlotWhenThereIsNoSession() {
-        assertEquals(ShellSessionSlotPolicy.Action.KEEP,
+        assertEquals(ShellSessionSlotPolicy.Action.READY,
                 decide(false, 29L, 30L, false, false, false,
                         false, false, false));
     }
@@ -81,6 +77,40 @@ public class ShellSessionSlotPolicyTest {
         assertEquals(ShellSessionSlotPolicy.Action.COMPLETE_PENDING,
                 decide(true, 29L, 30L, true, false, false,
                         false, false, false));
+    }
+
+    @Test
+    public void completedSessionDoesNotAdmitStartWhileAnotherOwnerIsUncertain() {
+        assertEquals(ShellSessionSlotPolicy.Action.FAIL_CLOSED,
+                decide(true, 29L, 30L, true, false, false,
+                        false, true, true));
+    }
+
+    @Test
+    public void resolvingOneOwnerDoesNotResolveAnother() {
+        ShellSessionSlotPolicy.UncertainOwners owners = new ShellSessionSlotPolicy.UncertainOwners();
+        Object oldSession = new Object();
+        Object newerSession = new Object();
+        owners.mark(oldSession);
+        owners.mark(newerSession);
+
+        assertTrue(owners.resolve(oldSession));
+        assertFalse(owners.resolve(oldSession));
+        assertTrue(owners.hasPending());
+        assertTrue(owners.resolve(newerSession));
+        assertFalse(owners.hasPending());
+    }
+
+    @Test
+    public void repeatedRequestsForOneSessionShareAnOutstandingRecovery() {
+        AtomicBoolean recoveryQueued = new AtomicBoolean();
+        Queue<Runnable> shell = new ArrayDeque<>();
+        Runnable request = () -> ShellSessionSlotPolicy.enqueueRecovery(recoveryQueued,
+                shell::add, () -> true, () -> false, () -> { });
+
+        request.run();
+        request.run();
+        assertEquals(1, shell.size());
     }
 
     @Test
@@ -105,8 +135,8 @@ public class ShellSessionSlotPolicyTest {
     }
 
     @Test
-    public void keepsTheSamePhysicalStream() {
-        assertEquals(ShellSessionSlotPolicy.Action.KEEP,
+    public void doesNotRetireTheSessionOfTheCurrentPhysicalStream() {
+        assertEquals(ShellSessionSlotPolicy.Action.FAIL_CLOSED,
                 decide(true, 29L, 29L, false, false, false,
                         false, false, true));
     }
@@ -130,8 +160,8 @@ public class ShellSessionSlotPolicyTest {
             boolean completionConsumed, boolean releaseQueued,
             boolean awaitingStockCleanup, boolean shellStartInFlight,
             boolean shellOwnerUncertain, boolean sessionOwnerCurrent) {
-        return ShellSessionSlotPolicy.beforeNewPhysicalStream(
-                hasSession, sessionStreamId, nextStreamId,
+        return ShellSessionSlotPolicy.beforeShellStart(
+                hasSession, sessionStreamId < nextStreamId,
                 completionConsumed, releaseQueued, awaitingStockCleanup,
                 shellStartInFlight, shellOwnerUncertain, sessionOwnerCurrent);
     }

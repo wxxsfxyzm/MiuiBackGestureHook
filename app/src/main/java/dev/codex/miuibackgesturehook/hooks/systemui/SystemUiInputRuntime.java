@@ -1202,13 +1202,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 return false;
             }
             if (!matchesCurrentPhysicalStream(event)) {
-                moduleLog(Log.WARN, TAG,
-                        "Ignored MOVE from a stale physical input stream"
-                                + ", eventDownTime=" + event.getDownTime()
-                                + ", currentDownTime=" + downTime
-                                + ", eventDeviceId=" + event.getDeviceId()
-                                + ", currentDeviceId=" + downDeviceId
-                                + ", edge=" + activeEdge);
+                logMismatchedPhysicalStream(event);
                 return pilfered;
             }
             if (!miuiHomeInputAccepted) {
@@ -1386,14 +1380,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 return false;
             }
             if (!matchesCurrentPhysicalStream(event)) {
-                moduleLog(Log.WARN, TAG,
-                        "Ignored terminal event from a stale physical input stream"
-                                + ", action=" + event.getActionMasked()
-                                + ", eventDownTime=" + event.getDownTime()
-                                + ", currentDownTime=" + downTime
-                                + ", eventDeviceId=" + event.getDeviceId()
-                                + ", currentDeviceId=" + downDeviceId
-                                + ", edge=" + activeEdge);
+                logMismatchedPhysicalStream(event);
                 return pilfered;
             }
             if (!miuiHomeInputAccepted) {
@@ -1430,10 +1417,21 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         }
 
         protected boolean matchesCurrentPhysicalStream(MotionEvent event) {
-            return gestureCandidate
-                    && event.getDownTime() == downTime
+            return event.getDownTime() == downTime
                     && event.getDeviceId() == downDeviceId
                     && event.getSource() == downSource;
+        }
+
+        protected void logMismatchedPhysicalStream(MotionEvent event) {
+            moduleLog(Log.WARN, TAG, "Ignored event from a mismatched physical input stream"
+                    + ", action=" + MotionEvent.actionToString(event.getActionMasked())
+                    + ", eventDownTime=" + event.getDownTime()
+                    + ", currentDownTime=" + downTime
+                    + ", eventDeviceId=" + event.getDeviceId()
+                    + ", currentDeviceId=" + downDeviceId
+                    + ", eventSource=" + event.getSource()
+                    + ", currentSource=" + downSource
+                    + ", edge=" + activeEdge);
         }
 
         protected boolean nativeTransientBarsClaimedGesture() {
@@ -2258,6 +2256,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             final AtomicBoolean moveFailed = new AtomicBoolean();
             final AtomicBoolean awaitingStockCleanup = new AtomicBoolean();
             final AtomicBoolean completionConsumed = new AtomicBoolean();
+            final AtomicBoolean recoveryQueued = new AtomicBoolean();
+            boolean completionAppliedOnMain;
 
             ShellGestureSession(ShellOwner owner, ShellStartSnapshot start,
                                 long gestureStreamId,
@@ -2291,14 +2291,15 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         public volatile Object backAnimationImpl;
         protected volatile Executor shellExecutor;
         protected volatile ShellGestureSession activeShellSession;
-        protected volatile boolean shellStartInFlight;
-        protected volatile boolean shellOwnerUncertain;
+        // The abandoned flag also identifies the exact start protected by this guard.
+        protected AtomicBoolean pendingShellStart;
+        protected final ShellSessionSlotPolicy.UncertainOwners uncertainShellOwners =
+                new ShellSessionSlotPolicy.UncertainOwners();
         protected boolean gestureActive;
         protected boolean thresholdCrossed;
         protected boolean shellGestureStarted;
         protected boolean shellGestureStartDeferred;
         protected volatile boolean gestureSuppressed;
-        protected boolean shellSlotBlockedForStream;
         protected boolean legacyInterruptGesture;
         protected boolean aospNullNavigationGesture;
         protected Object legacyRunningOpenInfo;
@@ -2367,25 +2368,24 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         }
 
         boolean blocksHotReload() {
-            ShellGestureSession session = activeShellSession;
-            return shellStartInFlight || shellOwnerUncertain || session != null;
+            synchronized (backInputLifecycleLock) {
+                return pendingShellStart != null || uncertainShellOwners.hasPending()
+                        || activeShellSession != null;
+            }
         }
 
         String describeActiveShellSession() {
-            ShellGestureSession session = activeShellSession;
-            return "startInFlight=" + shellStartInFlight
-                    + ", uncertain=" + shellOwnerUncertain
-                    + ", sessionId=" + (session == null ? 0L : session.id)
-                    + ", controller=" + shortObject(
-                    session == null ? null : session.controller)
-                    + ", tracker=" + shortObject(
-                    session == null ? null : session.tracker)
-                    + ", navigation=" + shortObject(
-                    session == null ? null : session.navigation)
-                    + ", releaseQueued=" + (session != null
-                    && session.releaseQueued.get())
-                    + ", completionConsumed=" + (session != null
-                    && session.completionConsumed.get());
+            synchronized (backInputLifecycleLock) {
+                ShellGestureSession session = activeShellSession;
+                return "startInFlight=" + (pendingShellStart != null)
+                        + ", uncertain=" + uncertainShellOwners.hasPending()
+                        + ", sessionId=" + (session == null ? 0L : session.id)
+                        + ", controller=" + shortObject(session == null ? null : session.controller)
+                        + ", tracker=" + shortObject(session == null ? null : session.tracker)
+                        + ", navigation=" + shortObject(session == null ? null : session.navigation)
+                        + ", releaseQueued=" + (session != null && session.releaseQueued.get())
+                        + ", completionConsumed=" + (session != null && session.completionConsumed.get());
+            }
         }
 
         protected ShellOwner captureShellOwner() {
@@ -2557,17 +2557,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             AtomicReference<String> state = new AtomicReference<>("not-run");
             boolean completed = executeShellBlocking(owner.executor, () -> {
                 try {
-                    Object transitionHandler = readField(owner.controller,
-                            "mBackTransitionHandler");
-                    recoverStaleCloseTransitionRequest(
-                            owner.controller,
-                            readField(owner.controller, "mCurrentTracker"),
-                            readField(owner.controller, "mQueuedTracker"),
-                            readField(transitionHandler,
-                                    "mOnAnimationFinishCallback"),
-                            0L);
+                    ready.set(checkShellStartReadinessOnOwner(owner.controller, null));
                     state.set(describeShellStateOnOwner(owner.controller));
-                    ready.set(isShellStartReadyOnOwner(owner.controller));
                 } catch (Throwable throwable) {
                     state.set(describeShellStateOnOwner(owner.controller));
                     moduleLog(Log.WARN, TAG,
@@ -2592,14 +2583,11 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                  boolean launcherDrawerCandidate,
                                  boolean launcherEditingCandidate) throws Exception {
             activeGestureStreamId = gestureStreamIds.incrementAndGet();
-            boolean shellSlotReady =
-                    retireShellSessionForNewPhysicalStream(activeGestureStreamId);
             clearLegacyBackGuard("newPhysicalGesture");
             gestureActive = true;
             shellGestureStarted = false;
             shellGestureStartDeferred = false;
             gestureSuppressed = false;
-            shellSlotBlockedForStream = false;
             legacyInterruptGesture = false;
             aospNullNavigationGesture = false;
             legacyRunningOpenInfo = null;
@@ -2656,13 +2644,6 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                         + ", generation=" + launcherOpenBreakGeneration
                         + ", attempt=" + launcherOpenBreakAttemptId
                         + ", edge=" + activeEdge + ", x=" + downX + ", y=" + downY);
-                return true;
-            }
-            if (!shellSlotReady) {
-                gestureSuppressed = true;
-                shellSlotBlockedForStream = true;
-                moduleLog(Log.INFO, TAG, "Suppressed new physical stream while Shell slot is busy"
-                        + ", gestureStreamId=" + activeGestureStreamId);
                 return true;
             }
             if (launcherOverviewGesture || launcherShadeGesture
@@ -2806,7 +2787,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                             || readField(previous.controller, "mBackNavigationInfo") != null
                             || readField(previous.controller, "mBackAnimationFinishedCallback") != null
                             || Boolean.TRUE.equals(readField(previous.controller, "mPostCommitAnimationInProgress"))
-                            || !previous.releaseQueued.compareAndSet(false, true)) return;
+                            || !claimShellRelease(previous)) return;
                     claimed.set(true);
                     // Retire only the exact null-navigation probe, with trigger=false.
                     // There is no prepared runner or navigation to finish early here.
@@ -2952,10 +2933,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 return false;
             }
             if (gestureSuppressed) {
-                if (!shellSlotBlockedForStream) {
-                    dispatchToEdgePlugin(event, activeEdge);
-                    clearControllerTriggerAfterVisualOnlyGesture();
-                }
+                dispatchToEdgePlugin(event, activeEdge);
+                clearControllerTriggerAfterVisualOnlyGesture();
                 clearLocalGestureState();
                 moduleLog(Log.INFO, TAG, "Finished suppressed SystemUI back gesture");
                 return true;
@@ -3357,23 +3336,28 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                 abandonedSession, linearDistance,
                                 maxDistance, nonLinearFactor,
                                 startX, startY, startEdge,
-                                startGestureStreamId);
+                                startGestureStreamId, abandoned);
                     }
                 }
             };
-            shellStartInFlight = true;
+            synchronized (backInputLifecycleLock) {
+                if (!isShellOwnerCurrent(owner) || shellSessionSlotAction(activeShellSession)
+                        != ShellSessionSlotPolicy.Action.READY) {
+                    return false;
+                }
+                pendingShellStart = abandoned;
+            }
             boolean blockingStartCompleted = executeShellBlocking(
                     owner.executor, startTask, "gestureStart");
             if (!blockingStartCompleted) {
                 abandoned.set(true);
-                shellOwnerUncertain = true;
                 boolean cleanupQueued = false;
                 try {
                     owner.executor.execute(() -> handleAbandonedShellStart(
                             owner, startResult.get(), abandonedSession,
                             linearDistance, maxDistance, nonLinearFactor,
                             startX, startY, startEdge,
-                            startGestureStreamId));
+                            startGestureStreamId, abandoned));
                     cleanupQueued = true;
                 } catch (Throwable cleanupFailure) {
                     moduleLog(Log.ERROR, TAG,
@@ -3381,8 +3365,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                             cleanupFailure);
                 }
                 if (!cleanupQueued && !startTaskEntered.get()) {
-                    shellStartInFlight = false;
-                    shellOwnerUncertain = false;
+                    finishShellStart(abandoned);
                 }
                 moduleLog(Log.ERROR, TAG,
                         "Rejected gesture after Shell blocking start failed"
@@ -3395,7 +3378,6 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             }
             ShellStartSnapshot start = startResult.get();
             if (start == null) {
-                shellOwnerUncertain = true;
                 abandoned.set(true);
                 start = startResult.get();
                 if (start != null) {
@@ -3403,7 +3385,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                             abandonedSession, linearDistance,
                             maxDistance, nonLinearFactor,
                             startX, startY, startEdge,
-                            startGestureStreamId);
+                            startGestureStreamId, abandoned);
                 }
                 moduleLog(Log.ERROR, TAG,
                         "Rejected gesture after Shell blocking start timed out"
@@ -3418,15 +3400,16 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                             abandonedSession, linearDistance,
                             maxDistance, nonLinearFactor,
                             startX, startY, startEdge,
-                            startGestureStreamId);
+                            startGestureStreamId, abandoned);
+                } else {
+                    finishShellStart(abandoned);
                 }
-                shellStartInFlight = false;
                 moduleLog(Log.ERROR, TAG, "Shell-owner gesture start failed",
                         start.failure);
                 return false;
             }
             if (!start.ready || !start.startInvoked) {
-                shellStartInFlight = false;
+                finishShellStart(abandoned);
                 moduleLog(Log.WARN, TAG, "Rejected gesture while Shell is busy"
                         + ", state=" + start.stateDescription);
                 return false;
@@ -3436,13 +3419,12 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     startEdge, startX, startY, linearDistance,
                     maxDistance, nonLinearFactor, acceptedInputIdentity, recentsOpening);
             if (publishShellGestureSession(session)) {
-                shellOwnerUncertain = true;
-                shellStartInFlight = false;
                 cancelUnpublishedShellSession(session,
                         "activeSessionCollision");
+                finishShellStart(abandoned);
                 return false;
             }
-            shellStartInFlight = false;
+            finishShellStart(abandoned);
             Object info = start.navigation;
             boolean receivedNull = start.receivedNullNavigation;
             if (!isShellOwnerCurrent(owner)) {
@@ -3548,99 +3530,65 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         }
 
         protected boolean prepareShellSessionSlotForStart() {
-            ShellGestureSession completedSession;
-            synchronized (backInputLifecycleLock) {
-                if (shellStartInFlight || shellOwnerUncertain) {
-                    moduleLog(Log.WARN, TAG,
-                            "Rejected Shell start while ownership is unsettled"
-                                    + ", startInFlight=" + shellStartInFlight
-                                    + ", ownerUncertain=" + shellOwnerUncertain);
-                    return false;
-                }
-                completedSession = activeShellSession;
-                if (completedSession == null) {
-                    return true;
-                }
-                if (!completedSession.completionConsumed.get()) {
-                    moduleLog(Log.WARN, TAG,
-                            "Rejected Shell start while another session owns the slot"
-                                    + ", shellSessionId=" + completedSession.id
-                                    + ", shellGestureStreamId="
-                                    + completedSession.gestureStreamId
-                                    + ", activeGestureStreamId="
-                                    + activeGestureStreamId
-                                    + ", completionConsumed="
-                                    + completedSession.completionConsumed.get());
-                    return false;
-                }
-            }
-            completeShellSessionOnMain(
-                    completedSession, "retired-before-next-start");
-            synchronized (backInputLifecycleLock) {
-                return activeShellSession == null
-                        && !shellStartInFlight && !shellOwnerUncertain;
-            }
-        }
-
-        protected boolean retireShellSessionForNewPhysicalStream(long nextStreamId) {
             ShellGestureSession session;
             ShellSessionSlotPolicy.Action action;
             synchronized (backInputLifecycleLock) {
                 session = activeShellSession;
-                action = ShellSessionSlotPolicy.beforeNewPhysicalStream(
-                        session != null,
-                        session == null ? 0L : session.gestureStreamId,
-                        nextStreamId,
-                        session != null && session.completionConsumed.get(),
-                        session != null && session.releaseQueued.get(),
-                        session != null && session.awaitingStockCleanup.get(),
-                        shellStartInFlight, shellOwnerUncertain,
-                        session != null && isShellSessionOwnerCurrent(session));
+                action = shellSessionSlotAction(session);
             }
-            if (action == ShellSessionSlotPolicy.Action.KEEP) {
-                return activeShellSession == session;
+            if (action == ShellSessionSlotPolicy.Action.READY) {
+                return true;
             }
             if (action == ShellSessionSlotPolicy.Action.COMPLETE_PENDING) {
-                completeShellSessionOnMain(session,
-                        "completed-before-new-stream:" + nextStreamId);
-                return activeShellSession == null && !shellStartInFlight && !shellOwnerUncertain;
+                completeShellSessionOnMain(session, "retired-before-next-start");
+                synchronized (backInputLifecycleLock) {
+                    return shellSessionSlotAction(activeShellSession)
+                            == ShellSessionSlotPolicy.Action.READY;
+                }
             }
-            if (action == ShellSessionSlotPolicy.Action.FAIL_CLOSED) {
-                moduleLog(Log.WARN, TAG,
-                        "Kept prior Shell session before a new physical stream"
-                                + ", nextGestureStreamId=" + nextStreamId
-                                + ", " + describeActiveShellSession());
-                return false;
+            if (action == ShellSessionSlotPolicy.Action.RETIRE_ABANDONED) {
+                enqueueAbandonedShellSessionRecovery(session);
             }
-            boolean completed = ShellSessionSlotPolicy.recover(session.releaseQueued,
-                    task -> executeShellBlocking(session.executor, task, "retireAbandonedSession"),
-                    () -> canRetireAbandonedShellSessionOnOwner(session),
-                    () -> completeShellSessionOnOwner(session, "retired-after-shell-ready"));
-            if (!completed) {
-                return false;
+            moduleLog(Log.WARN, TAG, "Rejected Shell start while the slot is unavailable"
+                    + ", activeGestureStreamId=" + activeGestureStreamId
+                    + ", " + describeActiveShellSession());
+            return false;
+        }
+
+        // The slot, start guard, and uncertainty must be read under the same lock.
+        protected ShellSessionSlotPolicy.Action shellSessionSlotAction(ShellGestureSession session) {
+            return ShellSessionSlotPolicy.beforeShellStart(session != null,
+                    session != null && session.gestureStreamId < activeGestureStreamId,
+                    session != null && session.completionConsumed.get(),
+                    session != null && session.releaseQueued.get(),
+                    session != null && session.awaitingStockCleanup.get(),
+                    pendingShellStart != null, uncertainShellOwners.hasPending(),
+                    session != null && isShellSessionOwnerCurrent(session));
+        }
+
+        protected boolean canRecoverAbandonedShellSession(ShellGestureSession session) {
+            synchronized (backInputLifecycleLock) {
+                return activeShellSession == session && shellSessionSlotAction(session)
+                        == ShellSessionSlotPolicy.Action.RETIRE_ABANDONED;
             }
-            if (activeShellSession == session
-                    && !session.completionConsumed.get()) {
-                moduleLog(Log.INFO, TAG,
-                        "Retained abandoned Shell session after recovery check"
-                                + ", shellSessionId=" + session.id
-                                + ", nextGestureStreamId=" + nextStreamId
-                                + ", releaseQueued=" + session.releaseQueued.get()
-                                + ", awaitingStockCleanup="
-                                + session.awaitingStockCleanup.get());
-                return false;
+        }
+
+        protected void enqueueAbandonedShellSessionRecovery(ShellGestureSession session) {
+            try {
+                ShellSessionSlotPolicy.enqueueRecovery(session.recoveryQueued, session.executor,
+                        () -> canRecoverAbandonedShellSession(session),
+                        () -> checkAbandonedShellSessionReadinessOnOwner(session),
+                        () -> {
+                            synchronized (backInputLifecycleLock) {
+                                if (canRecoverAbandonedShellSession(session)) {
+                                    completeShellSessionOnOwner(session, "retired-after-shell-ready");
+                                }
+                            }
+                        });
+            } catch (RuntimeException failure) {
+                moduleLog(Log.WARN, TAG, "Could not queue abandoned Shell session recovery"
+                        + ", shellSessionId=" + session.id, failure);
             }
-            if (activeShellSession == session) {
-                completeShellSessionOnMain(session,
-                        "retired-before-new-stream:" + nextStreamId);
-            }
-            moduleLog(Log.INFO, TAG,
-                    "Retired abandoned Shell session"
-                            + ", shellSessionId=" + session.id
-                            + ", shellGestureStreamId="
-                            + session.gestureStreamId
-                            + ", nextGestureStreamId=" + nextStreamId);
-            return activeShellSession == null && !shellStartInFlight && !shellOwnerUncertain;
         }
 
         protected boolean publishShellGestureSession(
@@ -3650,8 +3598,15 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     return true;
                 }
                 activeShellSession = session;
-                shellOwnerUncertain = false;
                 return false;
+            }
+        }
+
+        protected void finishShellStart(AtomicBoolean attempt) {
+            synchronized (backInputLifecycleLock) {
+                if (pendingShellStart == attempt) {
+                    pendingShellStart = null;
+                }
             }
         }
 
@@ -3660,47 +3615,35 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 AtomicReference<ShellGestureSession> abandonedSession,
                 float linearDistance, float maxDistance,
                 float nonLinearFactor, float startX, float startY,
-                int startEdge, long gestureStreamId) {
-            if (start == null) {
-                shellStartInFlight = false;
-                shellOwnerUncertain = false;
+                int startEdge, long gestureStreamId, AtomicBoolean attempt) {
+            if (start == null || !start.startInvoked) {
+                finishShellStart(attempt);
                 return;
             }
-            if (!start.startInvoked) {
-                shellStartInFlight = false;
-                shellOwnerUncertain = false;
-                return;
-            }
-            ShellGestureSession session = abandonedSession.get();
-            if (session == null) {
-                ShellGestureSession candidate = new ShellGestureSession(
-                        owner, start, gestureStreamId,
-                        startEdge, startX, startY,
-                        linearDistance, maxDistance, nonLinearFactor,
-                        acceptedInputIdentity, null);
-                if (abandonedSession.compareAndSet(null, candidate)) {
-                    session = candidate;
-                } else {
-                    session = abandonedSession.get();
+            ShellGestureSession session = new ShellGestureSession(
+                    owner, start, gestureStreamId, startEdge, startX, startY,
+                    linearDistance, maxDistance, nonLinearFactor, null, null);
+            boolean collision;
+            synchronized (backInputLifecycleLock) {
+                if (pendingShellStart != attempt || !abandonedSession.compareAndSet(null, session)) {
+                    return;
                 }
+                collision = publishShellGestureSession(session);
             }
-            if (session == null || session.releaseQueued.get()) {
-                return;
-            }
-            if (activeShellSession != session
-                    && publishShellGestureSession(session)) {
-                shellStartInFlight = false;
+            if (collision) {
                 cancelUnpublishedShellSession(session,
                         "abandonedStartCollision");
-                return;
+            } else {
+                cleanupRejectedShellGesture(session);
             }
-            shellStartInFlight = false;
-            cleanupRejectedShellGesture(session);
+            finishShellStart(attempt);
         }
 
         protected void cancelUnpublishedShellSession(
                 ShellGestureSession session, String reason) {
-            shellOwnerUncertain = true;
+            synchronized (backInputLifecycleLock) {
+                uncertainShellOwners.mark(session);
+            }
             try {
                 session.executor.execute(() -> cancelFailedShellRelease(
                         session, session.tracker));
@@ -3750,6 +3693,17 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     "mPrepareOpenTransition") == null
                     && readField(transitionHandler,
                     "mClosePrepareTransition") == null;
+        }
+
+        protected boolean checkShellStartReadinessOnOwner(
+                Object stateController, ShellGestureSession recoverySession) throws Exception {
+            Object transitionHandler = readField(stateController, "mBackTransitionHandler");
+            recoverStaleCloseTransitionRequest(stateController,
+                    readField(stateController, "mCurrentTracker"),
+                    readField(stateController, "mQueuedTracker"),
+                    readField(transitionHandler, "mOnAnimationFinishCallback"),
+                    recoverySession == null ? 0L : recoverySession.id, recoverySession);
+            return isShellStartReadyOnOwner(stateController);
         }
 
         protected String describeShellStateOnOwner(Object stateController) {
@@ -3839,7 +3793,6 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             shellGestureStarted = false;
             shellGestureStartDeferred = false;
             gestureSuppressed = false;
-            shellSlotBlockedForStream = false;
             legacyInterruptGesture = false;
             aospNullNavigationGesture = false;
             legacyRunningOpenInfo = null;
@@ -3891,7 +3844,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 if (exactIdentity) {
                     recoverStaleCloseTransitionRequest(
                             finishedController, currentTracker, queuedTracker,
-                            finishCallback, session.id);
+                            finishCallback, session.id, null);
                 }
                 if (!exactIdentity) {
                     boolean quiescent = false;
@@ -3998,7 +3951,13 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         protected void completeShellSessionOnMain(
                 ShellGestureSession session, String reason) {
             synchronized (backInputLifecycleLock) {
-                if (activeShellSession != session) {
+                if (!session.completionConsumed.get() || session.completionAppliedOnMain) {
+                    return;
+                }
+                boolean resolvedUncertainty = uncertainShellOwners.resolve(session);
+                if (activeShellSession == session) {
+                    activeShellSession = null;
+                } else if (!resolvedUncertainty) {
                     moduleLog(Log.WARN, TAG,
                             "Ignored stale Shell session completion"
                                     + ", shellSessionId=" + session.id
@@ -4008,8 +3967,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                     + ", reason=" + reason);
                     return;
                 }
-                activeShellSession = null;
-                shellOwnerUncertain = false;
+                session.completionAppliedOnMain = true;
             }
             clearSystemUiReturnHomeCommitIdentity(
                     session.controller, session.id,
@@ -4026,7 +3984,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         protected void recoverStaleCloseTransitionRequest(
                 Object stateController, Object capturedCurrentTracker,
                 Object capturedQueuedTracker, Object capturedFinishCallback,
-                long shellSessionId) {
+                long shellSessionId, ShellGestureSession recoverySession) {
             try {
                 Object transitionHandler = readField(stateController,
                         "mBackTransitionHandler");
@@ -4072,8 +4030,18 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                     + ", shellSessionId=" + shellSessionId);
                     return;
                 }
-                writeField(transitionHandler, "mCloseTransitionRequested",
-                        Boolean.FALSE);
+                if (recoverySession == null) {
+                    writeField(transitionHandler, "mCloseTransitionRequested", Boolean.FALSE);
+                } else {
+                    // Owner replacement must not interleave with the async recovery write.
+                    synchronized (backInputLifecycleLock) {
+                        if (recoverySession.controller != stateController
+                                || !canRecoverAbandonedShellSession(recoverySession)) {
+                            return;
+                        }
+                        writeField(transitionHandler, "mCloseTransitionRequested", Boolean.FALSE);
+                    }
+                }
                 if (!isShellStartReadyOnOwner(stateController)) {
                     moduleLog(Log.WARN, TAG,
                             "Shell close-request recovery did not reach ready state"
@@ -4091,6 +4059,13 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             }
         }
 
+        protected boolean claimShellRelease(ShellGestureSession session) {
+            synchronized (backInputLifecycleLock) {
+                return session != null && !session.completionConsumed.get()
+                        && session.releaseQueued.compareAndSet(false, true);
+            }
+        }
+
         protected boolean queueShellReleaseTransaction(ShellGestureSession session,
                                                        float rawX, float rawY,
                                                        float releaseDistance,
@@ -4105,8 +4080,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                                        long aospNullInputEpoch,
                                                        MiuiHomeAcceptedInputToken
                                                                inputIdentity) {
-            if (session == null || session.completionConsumed.get()
-                    || !session.releaseQueued.compareAndSet(false, true)) {
+            if (!claimShellRelease(session)) {
                 return false;
             }
             try {
@@ -4123,7 +4097,11 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                 + ", shellSessionId=" + session.id,
                         throwable);
                 session.awaitingStockCleanup.set(true);
-                shellOwnerUncertain = true;
+                synchronized (backInputLifecycleLock) {
+                    if (!session.completionAppliedOnMain) {
+                        uncertainShellOwners.mark(session);
+                    }
+                }
                 return false;
             }
         }
@@ -4550,22 +4528,9 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                             + shortObject(session.navigation));
         }
 
-        protected boolean canRetireAbandonedShellSessionOnOwner(ShellGestureSession session) {
-            if (activeShellSession != session || session.completionConsumed.get()
-                    || shellStartInFlight || shellOwnerUncertain
-                    || !isShellSessionOwnerCurrent(session)) {
-                return false;
-            }
+        protected boolean checkAbandonedShellSessionReadinessOnOwner(ShellGestureSession session) {
             try {
-                Object transitionHandler = readField(session.controller,
-                        "mBackTransitionHandler");
-                recoverStaleCloseTransitionRequest(
-                        session.controller,
-                        readField(session.controller, "mCurrentTracker"),
-                        readField(session.controller, "mQueuedTracker"),
-                        readField(transitionHandler, "mOnAnimationFinishCallback"),
-                        session.id);
-                if (isShellStartReadyOnOwner(session.controller)) {
+                if (checkShellStartReadinessOnOwner(session.controller, session)) {
                     return true;
                 }
                 moduleLog(Log.WARN, TAG, "Deferred abandoned Shell session recovery"
@@ -4745,8 +4710,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                                 "Shell-owner MOVE failed; cancelling"
                                         + ", shellSessionId=" + session.id,
                                 throwable);
-                        if (session.releaseQueued.compareAndSet(
-                                false, true)) {
+                        if (claimShellRelease(session)) {
                             cancelFailedShellRelease(session, tracker);
                         }
                     }

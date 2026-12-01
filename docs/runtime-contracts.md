@@ -86,6 +86,12 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - Keep Xiaomi's reversible in-app OPEN interruption beside the ordinary AOSP predictive path.
   Capture transitions on their owner and verify animators on the animation executor. Native
   animators finish/reverse themselves; input code consumes immutable identity-bound snapshots.
+- OPEN interruption does not require a predictive Shell session slot. When a predictive start
+  is blocked by an unreleased session from an earlier stream, request one outstanding recovery
+  check for that session on the Shell owner. Keep the new stream unpilfered if the slot is still
+  unavailable at its intent threshold. Retire only the exact abandoned session after Shell is
+  idle, and apply its completion once on SystemUI main. A session cannot resolve another
+  start or session's ownership guard.
 - If the exact accepted OPEN normally loses reversibility while input is down, an ordinary Shell
   handoff can use accumulated coordinates. Cancellation, replacement or stale input is not that
   handoff. An accepted native merge and an ordinary BACK must never both commit the attempt.
