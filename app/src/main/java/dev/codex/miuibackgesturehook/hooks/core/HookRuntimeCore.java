@@ -1285,6 +1285,13 @@ public abstract class HookRuntimeCore extends XposedModule {
     }
 
     public static final class MiuiHomeAcceptedInputToken {
+        public static boolean matchesPhysicalStream(long downTime, int deviceId, int source,
+                                                    long eventDownTime, int eventDeviceId,
+                                                    int eventSource) {
+            return eventDownTime == downTime && eventDeviceId == deviceId
+                    && eventSource == source;
+        }
+
         public final int eventId;
         public final long downTime;
         public final int deviceId;

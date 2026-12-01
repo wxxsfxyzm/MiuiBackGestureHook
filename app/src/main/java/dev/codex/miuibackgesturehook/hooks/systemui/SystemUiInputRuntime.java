@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 import dev.codex.miuibackgesturehook.PredictiveBackPreferences;
 import dev.codex.miuibackgesturehook.hooks.core.HookRuntimeCore;
@@ -113,6 +114,66 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             float outwardDistance, float verticalDelta, float outwardThreshold) {
         return outwardDistance > outwardThreshold
                 && outwardDistance >= Math.abs(verticalDelta) / 2.0f;
+    }
+
+    static final class InAppOpenGesture {
+        private final Map<Object, OpenTransitionSnapshot> running;
+        private OpenTransitionSnapshot selected;
+        private Object blockingSession;
+        private Runnable pendingHandoff;
+
+        InAppOpenGesture(Map<Object, OpenTransitionSnapshot> running) {
+            this.running = running;
+        }
+
+        boolean bind(OpenTransitionSnapshot snapshot) {
+            if (selected != null || snapshot == null || running.get(snapshot.token) != snapshot
+                    || snapshot.state.get() != OPEN_SNAPSHOT_ACTIVE) {
+                return false;
+            }
+            selected = snapshot;
+            return true;
+        }
+
+        boolean canPilfer(OpenTransitionSnapshot snapshot, BooleanSupplier shellReady) {
+            return bind(snapshot) || shellReady.getAsBoolean();
+        }
+
+        boolean isBound() {
+            return selected != null;
+        }
+
+        boolean canHandoffEnded(OpenTransitionSnapshot snapshot, boolean endIsCurrent) {
+            return endIsCurrent && selected != null && selected == snapshot
+                    && selected.state.get() == OPEN_SNAPSHOT_INVALID
+                    && !running.containsKey(selected.token);
+        }
+
+        OpenTransitionSnapshot reversibleSnapshot() {
+            return selected != null && running.get(selected.token) == selected
+                    && selected.state.get() == OPEN_SNAPSHOT_ACTIVE ? selected : null;
+        }
+
+        void waitForShellSession(Object session, Runnable handoff) {
+            blockingSession = session;
+            pendingHandoff = handoff;
+        }
+
+        Runnable takeHandoffAfterShellSession(Object session) {
+            if (blockingSession != session) {
+                return null;
+            }
+            Runnable handoff = pendingHandoff;
+            blockingSession = null;
+            pendingHandoff = null;
+            return handoff;
+        }
+
+        void clear() {
+            selected = null;
+            blockingSession = null;
+            pendingHandoff = null;
+        }
     }
 
     protected final Map<Object, NativeBackInputMonitor> nativeInputMonitors =
@@ -1328,9 +1389,9 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     && token.launcherStateOwnerEpoch
                     == downLauncherStateOwnerEpoch))
                     && token.eventId == downEventId
-                    && token.downTime == downTime
-                    && token.deviceId == downDeviceId
-                    && token.source == downSource
+                    && MiuiHomeAcceptedInputToken.matchesPhysicalStream(
+                            downTime, downDeviceId, downSource,
+                            token.downTime, token.deviceId, token.source)
                     && token.displayId == downDisplayId
                     && token.displayId == displayId
                     && token.edge == activeEdge;
@@ -1417,9 +1478,9 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         }
 
         protected boolean matchesCurrentPhysicalStream(MotionEvent event) {
-            return event.getDownTime() == downTime
-                    && event.getDeviceId() == downDeviceId
-                    && event.getSource() == downSource;
+            return MiuiHomeAcceptedInputToken.matchesPhysicalStream(
+                    downTime, downDeviceId, downSource,
+                    event.getDownTime(), event.getDeviceId(), event.getSource());
         }
 
         protected void logMismatchedPhysicalStream(MotionEvent event) {
@@ -2129,6 +2190,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
 
         protected void resetCandidate() {
             gestureCandidate = false;
+            driver.inAppOpenGesture.clear();
             MotionEvent oldDown = pendingDownEvent;
             MotionEvent oldMotion = pendingMotionEvent;
             pendingDownEvent = null;
@@ -2300,9 +2362,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         protected boolean shellGestureStarted;
         protected boolean shellGestureStartDeferred;
         protected volatile boolean gestureSuppressed;
-        protected boolean legacyInterruptGesture;
         protected boolean aospNullNavigationGesture;
-        protected Object legacyRunningOpenInfo;
+        private final InAppOpenGesture inAppOpenGesture = new InAppOpenGesture(runningOpenTransitions);
         protected boolean launcherOpenBreakGesture;
         protected RecentsOpenSession.Attempt recentsOpenGesture;
         protected long launcherOpenBreakGeneration;
@@ -2544,13 +2605,22 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     }
                 }, "recentsOpenBeforePilfer") || !current.get()) return false;
             }
-            if (!shellGestureStartDeferred
-                    || findReversibleRunningOpenTransition() != null) {
+            if (!shellGestureStartDeferred) {
                 return true;
             }
             ShellOwner owner = gestureOwner;
             if (!isShellOwnerCurrent(owner)
-                    || !prepareShellSessionSlotForStart()) {
+                    || !isCurrentAcceptedInputIdentity(acceptedInputIdentity, activeEdge,
+                            owner.controller, owner.inputEpoch)) {
+                return false;
+            }
+            // Keep this choice through pilfer and MOVE even if the end callback is already queued.
+            return inAppOpenGesture.canPilfer(findReversibleRunningOpenTransition(),
+                    () -> canPilferWithShell(owner));
+        }
+
+        private boolean canPilferWithShell(ShellOwner owner) {
+            if (!prepareShellSessionSlotForStart()) {
                 return false;
             }
             AtomicBoolean ready = new AtomicBoolean();
@@ -2588,9 +2658,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             shellGestureStarted = false;
             shellGestureStartDeferred = false;
             gestureSuppressed = false;
-            legacyInterruptGesture = false;
             aospNullNavigationGesture = false;
-            legacyRunningOpenInfo = null;
+            inAppOpenGesture.clear();
             launcherOpenBreakGesture = launcherOpenBreakCandidate;
             launcherOpenBreakGeneration = launcherOpenBreakCandidate
                     ? launcherOpenBreakGenerationCandidate : 0L;
@@ -2724,14 +2793,14 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     distance, lastY - downY, dp(PILFER_THRESHOLD_DP));
             if (shellGestureStartDeferred && intentQualified) {
                 shellGestureStartDeferred = false;
-                if (!startShellGesture()) {
+                if (!inAppOpenGesture.isBound() && !startShellGesture()) {
                     cancelLocalGesture(event,
                             "BackNavigationInfo unavailable at intent threshold");
                     return false;
                 }
                 moduleLog(Log.INFO, TAG, "Started in-app back path at 8dp intent threshold"
                         + ", shellGestureStarted=" + shellGestureStarted
-                        + ", legacyInterrupt=" + legacyInterruptGesture
+                        + ", legacyInterrupt=" + inAppOpenGesture.isBound()
                         + ", aospNullNavigation=" + aospNullNavigationGesture
                         + ", edge=" + activeEdge
                         + ", x=" + event.getRawX()
@@ -2742,7 +2811,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 crossedNow = crossIntentThreshold(distance);
             }
             if (!shellGestureStartDeferred
-                    && !legacyInterruptGesture && !launcherOpenBreakGesture) {
+                    && !inAppOpenGesture.isBound() && !launcherOpenBreakGesture) {
                 ShellGestureSession session = activeShellSession;
                 if (session == null || !queueShellMove(session,
                         event.getRawX(), event.getRawY(), distance,
@@ -2835,21 +2904,50 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
 
         void onInAppOpenTransitionEnded(
                 OpenTransitionSnapshot snapshot, long handoffEpoch) {
-            if (!gestureActive || gestureSuppressed
-                    || !legacyInterruptGesture
-                    || snapshot == null
-                    || legacyRunningOpenInfo != snapshot.transitionInfo
-                    || shellGestureStarted
-                    || !thresholdCrossed
-                    || !isOpenEndHandoffCurrent(handoffEpoch)
-                    || !isShellOwnerCurrent(gestureOwner)
-                    || !isCurrentAcceptedInputIdentity(
-                    acceptedInputIdentity, activeEdge, gestureOwner.controller,
-                    gestureOwner.inputEpoch)) {
+            if (!canHandoffInAppOpen(snapshot, handoffEpoch)) {
                 return;
             }
-            handoffEndedOpenToShell("in-app Activity OPEN",
-                    ", info=" + shortObject(snapshot.transitionInfo), handoffEpoch);
+            ShellGestureSession previous;
+            boolean recover;
+            synchronized (backInputLifecycleLock) {
+                previous = activeShellSession;
+                if (previous == null || previous.gestureStreamId >= activeGestureStreamId
+                        || previous.completionConsumed.get() || pendingShellStart != null
+                        || uncertainShellOwners.hasPending() || !isShellSessionOwnerCurrent(previous)) {
+                    previous = null;
+                    recover = false;
+                } else {
+                    // Keep the stream on its bound OPEN until this exact older slot is released.
+                    inAppOpenGesture.waitForShellSession(previous,
+                            () -> handoffInAppOpenIfCurrent(snapshot, handoffEpoch));
+                    recover = shellSessionSlotAction(previous)
+                            == ShellSessionSlotPolicy.Action.RETIRE_ABANDONED;
+                }
+            }
+            if (previous == null) {
+                handoffInAppOpenIfCurrent(snapshot, handoffEpoch);
+            } else if (recover) {
+                enqueueAbandonedShellSessionRecovery(previous);
+            }
+        }
+
+        private boolean canHandoffInAppOpen(OpenTransitionSnapshot snapshot, long handoffEpoch) {
+            return gestureActive && !gestureSuppressed
+                    && !shellGestureStarted
+                    && thresholdCrossed
+                    && inAppOpenGesture.canHandoffEnded(
+                            snapshot, isOpenEndHandoffCurrent(handoffEpoch))
+                    && isShellOwnerCurrent(gestureOwner)
+                    && isCurrentAcceptedInputIdentity(
+                    acceptedInputIdentity, activeEdge, gestureOwner.controller,
+                        gestureOwner.inputEpoch);
+        }
+
+        private void handoffInAppOpenIfCurrent(OpenTransitionSnapshot snapshot, long handoffEpoch) {
+            if (canHandoffInAppOpen(snapshot, handoffEpoch)) {
+                handoffEndedOpenToShell("in-app Activity OPEN",
+                        ", info=" + shortObject(snapshot.transitionInfo), handoffEpoch);
+            }
         }
 
         protected void handoffEndedOpenToShell(
@@ -2871,11 +2969,10 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 float distance = activeEdge == EDGE_LEFT
                         ? lastX - downX : downX - lastX;
                 if (openHandoffEpoch != 0L) {
-                    legacyInterruptGesture = false;
-                    legacyRunningOpenInfo = null;
+                    inAppOpenGesture.clear();
                 }
                 if (!startShellGesture(
-                        gestureOwner, lastX, lastY, openHandoffEpoch)) {
+                        gestureOwner, lastX, lastY, openHandoffEpoch, openHandoffEpoch == 0L)) {
                     gestureSuppressed = true;
                     moduleLog(Log.WARN, TAG,
                             "Suppressed ended " + openDescription
@@ -2885,20 +2982,21 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 }
                 ShellGestureSession session = activeShellSession;
                 moduleLog(Log.INFO, TAG,
-                        (legacyInterruptGesture
+                        (inAppOpenGesture.isBound()
                                 ? "Handed ended " + openDescription
                                 + " gesture to Xiaomi OPEN interruption"
                                 : "Handed ended " + openDescription + " gesture to Shell")
                                 + identityDescription
                                 + ", distance=" + distance
-                                + ", legacyInterrupt=" + legacyInterruptGesture
+                                + ", legacyInterrupt=" + inAppOpenGesture.isBound()
                                 + ", aospNullNavigation="
                                 + aospNullNavigationGesture
                                 + ", trackerSeededBeforeRunner="
-                                + !legacyInterruptGesture
+                                + !inAppOpenGesture.isBound()
                                 + ", shellSessionId="
                                 + (session == null ? 0L : session.id));
             } catch (Throwable throwable) {
+                gestureSuppressed = true;
                 moduleLog(Log.ERROR, TAG,
                         "Failed " + openDescription + "-to-Shell handoff"
                                 + identityDescription,
@@ -2911,7 +3009,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 return false;
             }
             thresholdCrossed = true;
-            if (legacyInterruptGesture) {
+            if (inAppOpenGesture.isBound()) {
                 moduleLog(Log.INFO, TAG, "MIUI in-app interrupt threshold crossed, distance="
                         + distance);
             } else if (launcherOpenBreakGesture) {
@@ -2942,7 +3040,11 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             if (launcherOpenBreakGesture) {
                 return finishLauncherOpenBreakGesture(event, allowTrigger);
             }
-            if (legacyInterruptGesture) {
+            if (inAppOpenGesture.isBound()) {
+                if (inAppOpenGesture.reversibleSnapshot() == null) {
+                    cancelLocalGesture(event, "OPEN ended before release handoff");
+                    return true;
+                }
                 return finishLegacyInterruptGesture(event, allowTrigger);
             }
             if (recentsVisualOnlyGesture) {
@@ -3037,17 +3139,19 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     && isCurrentAcceptedInputIdentity(
                     acceptedInputIdentity, activeEdge, releaseController,
                     gestureOwner.inputEpoch);
+            OpenTransitionSnapshot runningOpen = inAppOpenGesture.reversibleSnapshot();
             boolean trigger = releaseAllowed
                     && exactReleaseOwner
+                    && runningOpen != null
                     && Boolean.TRUE.equals(nativePanelTrigger);
-            if (trigger) {
-                maybePlayAospIndicatorHandUpHaptic(panelStateAfterRelease, true);
-            }
             if (trigger) {
                 // A normal BACK creates the incoming CLOSE/TO_BACK transition. Xiaomi's
                 // TransitionControllerImpl tags a consecutive inverse transition pair and
                 // DefaultTransitionImpl.mergeAnimation() reverses the running OPEN animators.
-                dispatchLegacyInterruptBack(releaseController);
+                dispatchLegacyInterruptBack(releaseController, runningOpen.transitionInfo);
+                maybePlayAospIndicatorHandUpHaptic(panelStateAfterRelease, true);
+            } else if (runningOpen == null && allowTrigger) {
+                clearControllerTriggerAfterVisualOnlyGesture();
             }
             moduleLog(Log.INFO, TAG, "Finished MIUI in-app interrupt gesture"
                     + ", releaseAllowed=" + releaseAllowed
@@ -3185,12 +3289,12 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         }
 
         protected boolean startShellGesture() throws Exception {
-            return startShellGesture(null, 0.0f, 0.0f, 0L);
+            return startShellGesture(null, 0.0f, 0.0f, 0L, false);
         }
 
         protected boolean startShellGesture(
                 ShellOwner progressOwner, float progressX, float progressY,
-                long openHandoffEpoch) throws Exception {
+                long openHandoffEpoch, boolean preferRunningOpen) throws Exception {
             if (openHandoffEpoch != 0L
                     && !isOpenEndHandoffCurrent(openHandoffEpoch)) {
                 return false;
@@ -3211,11 +3315,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     || launcherShadeGesture || launcherXiaoAiGesture
                     || launcherDrawerGesture
                     || launcherEditingGesture;
-            OpenTransitionSnapshot runningOpen = launcherCallbackOnly
-                    ? null : findReversibleRunningOpenTransition();
-            if (runningOpen != null) {
-                legacyInterruptGesture = true;
-                legacyRunningOpenInfo = runningOpen.transitionInfo;
+            if (preferRunningOpen && !launcherCallbackOnly
+                    && inAppOpenGesture.bind(findReversibleRunningOpenTransition())) {
                 moduleLog(Log.INFO, TAG, "Preferred running Xiaomi OPEN transition before predictive back");
                 return true;
             }
@@ -3427,7 +3528,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             finishShellStart(abandoned);
             Object info = start.navigation;
             boolean receivedNull = start.receivedNullNavigation;
-            if (!isShellOwnerCurrent(owner)) {
+            if (!isShellOwnerCurrent(owner)
+                    || (openHandoffEpoch != 0L && !isOpenEndHandoffCurrent(openHandoffEpoch))) {
                 moduleLog(Log.WARN, TAG, "Rejected Shell gesture after start owner changed"
                         + ", sessionId=" + session.id
                         + ", startController=" + shortObject(owner.controller)
@@ -3454,11 +3556,9 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     }
                     return false;
                 }
-                runningOpen = findReversibleRunningOpenTransition();
-                if (receivedNull && runningOpen != null) {
+                if (receivedNull && openHandoffEpoch == 0L
+                        && inAppOpenGesture.bind(findReversibleRunningOpenTransition())) {
                     cleanupRejectedShellGesture(session);
-                    legacyInterruptGesture = true;
-                    legacyRunningOpenInfo = runningOpen.transitionInfo;
                     moduleLog(Log.INFO, TAG, "Using SystemUI-owned legacy BACK for possible "
                             + "MIUI in-app transition interruption");
                     return true;
@@ -3793,9 +3893,8 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             shellGestureStarted = false;
             shellGestureStartDeferred = false;
             gestureSuppressed = false;
-            legacyInterruptGesture = false;
             aospNullNavigationGesture = false;
-            legacyRunningOpenInfo = null;
+            inAppOpenGesture.clear();
             launcherOpenBreakGesture = false;
             launcherOpenBreakGeneration = 0L;
             launcherOpenBreakAttemptId = 0L;
@@ -3972,6 +4071,10 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             clearSystemUiReturnHomeCommitIdentity(
                     session.controller, session.id,
                     "shellFinished:" + reason);
+            Runnable handoff = inAppOpenGesture.takeHandoffAfterShellSession(session);
+            if (handoff != null) {
+                handoff.run();
+            }
         }
 
         /**
@@ -4734,15 +4837,10 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                     linearDistance, maxDistance, nonLinearFactor);
         }
 
-        protected void dispatchLegacyInterruptBack(Object interruptionController) {
-            if (legacyRunningOpenInfo == null) {
-                moduleLog(Log.WARN, TAG, "Missing correlated OPEN info for legacy interruption; "
-                        + "using ordinary BACK without duplicate guard");
-                injectLegacyBackKey(interruptionController);
-                return;
-            }
+        protected void dispatchLegacyInterruptBack(Object interruptionController,
+                                                  Object runningOpenInfo) {
             LegacyBackAttempt attempt = armLegacyBackGuard(interruptionController,
-                    legacyRunningOpenInfo);
+                    runningOpenInfo);
             Object previousMarker = moduleLegacyBackInjection.get();
             moduleLegacyBackInjection.set(attempt);
             try {
