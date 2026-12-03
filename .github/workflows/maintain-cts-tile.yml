@@ -1,0 +1,285 @@
+name: Maintain Circle to Search
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Choose a build or an upstream check
+        type: choice
+        default: build
+        options: [build, sync]
+  schedule:
+    - cron: '17 1 * * *'
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'sync')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: sync-upstream-main
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Prepare an upstream pull request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" == "wxxsfxyzm/MiuiBackGestureHook" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run the upstream check on the default branch of your fork."
+            exit 1
+          fi
+          if ! test -f app/src/main/java/dev/codex/miuibackgesturehook/tile/ContextualSearchTileService.kt; then
+            echo "Merge the Circle to Search setup pull request before syncing upstream." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git fetch --no-tags https://github.com/wxxsfxyzm/MiuiBackGestureHook.git refs/heads/main
+          upstream=$(git rev-parse FETCH_HEAD)
+          short=$(git rev-parse --short=12 "$upstream")
+          if git merge-base --is-ancestor "$upstream" HEAD; then
+            printf 'Upstream %s is already included.\n' "$short" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          branch="sync/upstream-$short"
+          if [[ -z "$(git ls-remote --heads origin "$branch")" ]]; then
+            git push origin "$upstream:refs/heads/$branch"
+          fi
+
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...${branch}?expand=1"
+          existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base "$DEFAULT_BRANCH" --head "$branch" --json url --jq '.[0].url // empty' || true)
+          if [[ -n "$existing" ]]; then
+            printf '[Review the upstream pull request](%s)\n' "$existing" >> "$GITHUB_STEP_SUMMARY"
+          elif pr_url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base "$DEFAULT_BRANCH" --head "$branch" \
+              --title "Sync MiuiBackGestureHook upstream ($short)" \
+              --body "Upstream main: $upstream. Build and test the merged APK on Android 16 and 17 before using a merge commit to integrate this update."); then
+            printf '[Review the upstream pull request](%s)\n' "$pr_url" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '[Open the upstream pull request](%s)\n' "$compare" >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning::GitHub did not allow automatic PR creation. Open the compare link in the run summary."
+          fi
+
+  build:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.operation == 'build')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_TOOLS_VERSION: '36.0.0'
+
+    steps:
+      - name: Check out the fork or pull request merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: MiuiBackGestureHook
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the upstream Android toolchain settings
+        id: toolchain
+        working-directory: MiuiBackGestureHook
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          app = Path("app/build.gradle.kts").read_text()
+          hidden = Path("hidden-api/build.gradle.kts").read_text()
+          daemon = Path("gradle/gradle-daemon-jvm.properties").read_text()
+
+          def read(pattern, source, *, optional=False):
+              matches = re.findall(pattern, source, re.MULTILINE)
+              if optional and not matches:
+                  return 0
+              if len(matches) != 1:
+                  raise SystemExit(f"Review the toolchain parsing for {pattern}")
+              return matches[0]
+
+          def platform(source):
+              major = int(read(r"^\s*compileSdk\s*=\s*(\d+)\s*$", source))
+              minor = int(read(r"^\s*compileSdkMinor\s*=\s*(\d+)\s*$", source, optional=True))
+              level = f"{major}.{minor}" if major >= 37 or minor else str(major)
+              return f"platforms;android-{level}"
+
+          versions = {
+              "NDK_VERSION": read(r'^\s*ndkVersion\s*=\s*"([a-zA-Z0-9.-]+)"\s*$', app),
+              "CMAKE_VERSION": read(r'^\s*version\s*=\s*"([\d.]+)"\s*$', app),
+              "APP_MIN_SDK": read(r"^\s*minSdk\s*=\s*(\d+)\s*$", app),
+          }
+          with Path(os.environ["GITHUB_ENV"]).open("a") as out:
+              for key, value in versions.items():
+                  print(f"{key}={value}", file=out)
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
+              fields = {
+                  "jdk": read(r"^toolchainVersion=(\d+)\s*$", daemon),
+                  "app_platform": platform(app),
+                  "hidden_platform": platform(hidden),
+              }
+              for key, value in fields.items():
+                  print(f"{key}={value}", file=out)
+          PY
+
+      - name: Check out LSPlt 2.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: LSPosed/LSPlt
+          ref: 1ff11177b0d4ef04e5e9e9a231c8ea64edee4023
+          path: LSPlt
+          persist-credentials: false
+
+      - name: Set up the project's JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '${{ steps.toolchain.outputs.jdk }}'
+
+      - name: Install the Android build tools
+        env:
+          APP_PLATFORM: ${{ steps.toolchain.outputs.app_platform }}
+          HIDDEN_API_PLATFORM: ${{ steps.toolchain.outputs.hidden_platform }}
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" --install \
+            "$APP_PLATFORM" "$HIDDEN_API_PLATFORM" \
+            "build-tools;$BUILD_TOOLS_VERSION" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION"
+
+      - name: Build 16 KB compatible LSPlt
+        working-directory: LSPlt
+        run: |
+          source_dir="$PWD/lsplt/src/main/jni"
+          build_dir="$PWD/build-android-arm64-v8a-16kb"
+          tools="$ANDROID_HOME/cmake/$CMAKE_VERSION/bin"
+          ndk="$ANDROID_HOME/ndk/$NDK_VERSION"
+
+          # LSPlt 2.1 originally used a compile-time 4 KB page size.
+          python3 - "$source_dir" <<'PY'
+          import sys
+          from pathlib import Path
+
+          source_dir = Path(sys.argv[1])
+          header = source_dir / "include/lsplt.hpp"
+          header.write_text(header.read_text().replace("#include <string_view>", "#include <string_view>\n#include <vector>", 1))
+
+          source = source_dir / "lsplt.cc"
+          code = source.read_text()
+          code = code.replace("#include <sys/sysmacros.h>", "#include <sys/sysmacros.h>\n#include <unistd.h>", 1)
+          code = code.replace("#include <list>", "#include <cstring>\n#include <list>\n#include <memory>", 1)
+          code = code.replace(
+              'inline auto PageStart(uintptr_t addr) { return reinterpret_cast<char *>(((addr)&PAGE_MASK)); }',
+              'const uintptr_t kPageSize = getpagesize();\n\n'
+              'inline auto PageStart(uintptr_t addr) { return reinterpret_cast<char *>(addr / kPageSize * kPageSize); }',
+              1,
+          )
+          code = code.replace(" + PAGE_SIZE);", " + kPageSize);", 1)
+          code = code.replace("        using PAGE = std::array<char, PAGE_SIZE>;\n", "", 1)
+          code = code.replace(
+              "dest < end; src += PAGE_SIZE, dest += PAGE_SIZE) {\n"
+              "                static_assert(sizeof(PAGE) == PAGE_SIZE);\n"
+              "                *reinterpret_cast<PAGE *>(dest) = *reinterpret_cast<PAGE *>(src);",
+              "dest < end; src += kPageSize, dest += kPageSize) {\n"
+              "                memcpy(reinterpret_cast<void *>(dest), reinterpret_cast<void *>(src), kPageSize);",
+              1,
+          )
+          if "PAGE_SIZE" in code or "PAGE_MASK" in code or "getpagesize()" not in code:
+              raise RuntimeError("LSPlt page-size edits did not match the pinned source")
+          source.write_text(code)
+          PY
+
+          "$tools/cmake" -S "$source_dir" -B "$build_dir" -G Ninja \
+            -DCMAKE_MAKE_PROGRAM="$tools/ninja" \
+            -DCMAKE_TOOLCHAIN_FILE="$ndk/build/cmake/android.toolchain.cmake" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM="android-$APP_MIN_SDK" -DANDROID_STL=c++_static \
+            -DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON \
+            -DCMAKE_CXX_FLAGS="-fvisibility=hidden -fvisibility-inlines-hidden -fno-exceptions -fno-rtti" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-Wl,-z,max-page-size=16384 -Wl,--exclude-libs,ALL"
+          "$tools/cmake" --build "$build_dir" --target lsplt
+
+          # Use the published AAR's Prefab layout and insert the rebuilt arm64 library.
+          template="$RUNNER_TEMP/lsplt-standalone-2.1.aar"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://repo.maven.apache.org/maven2/org/lsposed/lsplt/lsplt-standalone/2.1/lsplt-standalone-2.1.aar \
+            --output "$template"
+          printf '%s  %s\n' f831b3248aef571494ab4910d9a11be36f6d70bb0596c02dc0616c254e6a630f "$template" | sha256sum --check
+          python3 - "$template" "$build_dir" "$source_dir" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          template, build_dir, source_dir = map(Path, sys.argv[1:])
+          module = "prefab/modules/lsplt/"
+          abi = module + "libs/android.arm64-v8a/"
+          with ZipFile(template) as original, ZipFile(build_dir / "lsplt-standalone-2.1-16kb.aar", "w", ZIP_DEFLATED) as output:
+              for entry in original.infolist():
+                  name = entry.filename
+                  if entry.is_dir() or (name.startswith(module + "libs/") and not name.startswith(abi)):
+                      continue
+                  data = original.read(entry)
+                  if name == abi + "liblsplt.so":
+                      data = (build_dir / "liblsplt.so").read_bytes()
+                  elif name == abi + "abi.json":
+                      info = json.loads(data)
+                      info.update(
+                          api=int(os.environ["APP_MIN_SDK"]),
+                          ndk=int(os.environ["NDK_VERSION"].split(".")[0]),
+                          stl="c++_static",
+                      )
+                      data = json.dumps(info).encode()
+                  elif name == module + "include/lsplt.hpp":
+                      data = (source_dir / "include/lsplt.hpp").read_bytes()
+                  output.writestr(name, data)
+          PY
+
+      - name: Compile the debug APK
+        working-directory: MiuiBackGestureHook
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify and stage the APK
+        working-directory: MiuiBackGestureHook
+        run: |
+          apk="$PWD/app/build/outputs/apk/debug/app-debug.apk"
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+
+          for name in liblsplt.so libmiui_home_hyos_lsp.so; do
+            unzip -p "$apk" "lib/arm64-v8a/$name" > "$RUNNER_TEMP/$name"
+            readelf --program-headers --wide "$RUNNER_TEMP/$name" | python3 -c '
+          import sys
+          loads = [int(line.split()[-1], 0) for line in sys.stdin if line.split()[:1] == ["LOAD"]]
+          if not loads or any(alignment < 16384 for alignment in loads):
+              raise SystemExit("Expected 16 KB ELF LOAD alignment")
+          '
+          done
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$apk" "$GITHUB_WORKSPACE/dist/MiuiBackGestureHook-CTS-debug.apk"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/MiuiBackGestureHook-CTS-debug.apk
+          archive: false
+          if-no-files-found: error
