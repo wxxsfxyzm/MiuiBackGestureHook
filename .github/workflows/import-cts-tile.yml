@@ -1,0 +1,641 @@
+name: Import Circle to Search into the fork
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: import-cts-tile
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      FEATURE_BASE: 629d742e11f26451fa185827d5069e469984b6dc
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Commit the Quick Settings tile source to a setup branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REPOSITORY" == "wxxsfxyzm/MiuiBackGestureHook" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow on the default branch of your fork."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$FEATURE_BASE" HEAD; then
+            echo "::error::Update your fork from MiuiBackGestureHook before importing the feature."
+            exit 1
+          fi
+          if test -f app/src/main/java/dev/codex/miuibackgesturehook/tile/ContextualSearchTileService.kt; then
+            echo "The Circle to Search tile is already present." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          branch="setup/cts-tile"
+          compare="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$DEFAULT_BRANCH...${branch}?expand=1"
+          if [[ -n "$(git ls-remote --heads origin "$branch")" ]]; then
+            printf '[Review the existing setup branch](%s)\n' "$compare" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          patch_file="$RUNNER_TEMP/cts-tile.patch"
+          cat > "$patch_file" <<'CTS_PATCH'
+          diff --git a/README.md b/README.md
+          index 2a7e704..ca09d73 100644
+          --- a/README.md
+          +++ b/README.md
+          @@ -10,10 +10,16 @@ native entry protects its exact inline and PLT/GOT hook pages from Xiaomi's
+           
+           Optional integrations (off by default):
+           
+          -- Circle to Search from the gesture handle;
+          +- Circle to Search from the gesture handle or the Quick Settings tile;
+           - Google App full-screen Live Translate, with the platform screen-capture consent
+             flow unchanged.
+           
+          +To use the tile, enable Google Circle to Search in the module settings, open
+          +the Quick Settings editor, and add **Circle to Search**. Tap it to close the
+          +panel and search the current screen. Long-press it to open the module's Circle
+          +to Search settings, where the tile delay can be adjusted from 0 to 2000 ms
+          +(400 ms by default).
+          +
+           The fullscreen back behavior dropdown shares a settings card with Side trigger area.
+           “Show system bars first” preserves the default AOSP policy; “Go back directly” lets the
+           first immersive side gesture use the existing back pipeline, even if system bars appear
+          diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+          index 7b4bf6f..384abf2 100644
+          --- a/app/src/main/AndroidManifest.xml
+          +++ b/app/src/main/AndroidManifest.xml
+          @@ -28,5 +28,31 @@
+                   <activity
+                       android:name=".activity.ContextualSearchSettingsActivity"
+                       android:exported="false" />
+          +        <activity-alias
+          +            android:name=".activity.ContextualSearchTilePreferences"
+          +            android:exported="true"
+          +            android:targetActivity=".activity.ContextualSearchSettingsActivity">
+          +            <intent-filter>
+          +                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+          +                <category android:name="android.intent.category.DEFAULT" />
+          +            </intent-filter>
+          +        </activity-alias>
+          +        <activity
+          +            android:name=".tile.ContextualSearchTileActivity"
+          +            android:excludeFromRecents="true"
+          +            android:exported="false"
+          +            android:noHistory="true"
+          +            android:taskAffinity=""
+          +            android:theme="@android:style/Theme.NoDisplay" />
+          +        <service
+          +            android:name=".tile.ContextualSearchTileService"
+          +            android:exported="true"
+          +            android:icon="@drawable/ic_contextual_search_tile"
+          +            android:label="@string/contextual_search_tile_label"
+          +            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+          +            <intent-filter>
+          +                <action android:name="android.service.quicksettings.action.QS_TILE" />
+          +            </intent-filter>
+          +        </service>
+               </application>
+           </manifest>
+          diff --git a/app/src/main/java/dev/codex/miuibackgesturehook/activity/ContextualSearchSettingsActivity.kt b/app/src/main/java/dev/codex/miuibackgesturehook/activity/ContextualSearchSettingsActivity.kt
+          index 398763a..aae79fe 100644
+          --- a/app/src/main/java/dev/codex/miuibackgesturehook/activity/ContextualSearchSettingsActivity.kt
+          +++ b/app/src/main/java/dev/codex/miuibackgesturehook/activity/ContextualSearchSettingsActivity.kt
+          @@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
+           import androidx.activity.enableEdgeToEdge
+           import androidx.compose.foundation.isSystemInDarkTheme
+           import androidx.compose.foundation.layout.Box
+          +import androidx.compose.foundation.layout.Column
+           import androidx.compose.foundation.layout.PaddingValues
+           import androidx.compose.foundation.layout.WindowInsets
+           import androidx.compose.foundation.layout.WindowInsetsSides
+          @@ -40,10 +41,12 @@ import androidx.compose.ui.unit.dp
+           import dev.codex.miuibackgesturehook.ModuleApplication
+           import dev.codex.miuibackgesturehook.PredictiveBackPreferences
+           import dev.codex.miuibackgesturehook.R
+          +import dev.codex.miuibackgesturehook.tile.ContextualSearchTile
+           import dev.codex.miuibackgesturehook.util.MiuixProgressiveAppBarSurface
+           import dev.codex.miuibackgesturehook.util.rememberMiuixBlurBackdrop
+           import io.github.libxposed.service.XposedService
+           import java.util.concurrent.atomic.AtomicLong
+          +import kotlin.math.roundToInt
+           import kotlinx.coroutines.CancellationException
+           import kotlinx.coroutines.CompletableDeferred
+           import kotlinx.coroutines.Dispatchers
+          @@ -57,6 +60,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
+           import top.yukonga.miuix.kmp.basic.Icon
+           import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
+           import top.yukonga.miuix.kmp.basic.Scaffold
+          +import top.yukonga.miuix.kmp.basic.Slider
+           import top.yukonga.miuix.kmp.basic.Text
+           import top.yukonga.miuix.kmp.blur.layerBackdrop
+           import top.yukonga.miuix.kmp.glass.GlassIconButton
+          @@ -79,12 +83,14 @@ class ContextualSearchSettingsActivity :
+               override fun onCreate(savedInstanceState: Bundle?) {
+                   super.onCreate(savedInstanceState)
+                   enableEdgeToEdge()
+          +        val tilePreferences = ContextualSearchTile.preferences(this)
+                   setContent {
+                       val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
+                       MiuixTheme(colors = colors) {
+                           ContextualSearchSettingsScreen(
+                               service = xposedService,
+                               serviceStateObserved = serviceStateObserved,
+          +                    tilePreferences = tilePreferences,
+                               onClose = { finish() },
+                           )
+                       }
+          @@ -177,6 +183,7 @@ private suspend fun ensureGoogleAppScope(service: XposedService): GoogleAppScope
+           private fun ContextualSearchSettingsScreen(
+               service: XposedService?,
+               serviceStateObserved: Boolean,
+          +    tilePreferences: SharedPreferences,
+               onClose: () -> Unit,
+           ) {
+               val configurationErrorMessage = stringResource(R.string.predictive_back_config_error)
+          @@ -578,6 +585,9 @@ private fun ContextualSearchSettingsScreen(
+                                   )
+                               }
+                           }
+          +                item(key = "contextual_search_tile") {
+          +                    ContextualSearchTileDelayCard(tilePreferences)
+          +                }
+                           if (statusMessage != null) {
+                               item(key = "contextual_search_status") {
+                                   ContextualSearchStatusCard(
+          @@ -595,6 +605,36 @@ private fun ContextualSearchSettingsScreen(
+               }
+           }
+           
+          +@Composable
+          +private fun ContextualSearchTileDelayCard(preferences: SharedPreferences) {
+          +    var delayMs by remember(preferences) { mutableStateOf(ContextualSearchTile.delayMs(preferences)) }
+          +    Card(
+          +        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp),
+          +        insideMargin = PaddingValues(16.dp),
+          +    ) {
+          +        Column {
+          +            Text(
+          +                text = stringResource(R.string.contextual_search_tile_delay, delayMs),
+          +                style = MiuixTheme.textStyles.title4,
+          +            )
+          +            Text(
+          +                text = stringResource(R.string.contextual_search_tile_summary),
+          +                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+          +                style = MiuixTheme.textStyles.body2,
+          +            )
+          +            Slider(
+          +                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+          +                value = delayMs.toFloat(),
+          +                valueRange = 0f..ContextualSearchTile.MAX_DELAY_MS.toFloat(),
+          +                onValueChange = { delayMs = it.roundToInt() },
+          +                onValueChangeFinished = {
+          +                    preferences.edit().putInt(ContextualSearchTile.EXTRA_DELAY, delayMs).apply()
+          +                },
+          +            )
+          +        }
+          +    }
+          +}
+          +
+           @Composable
+           private fun ContextualSearchStatusCard(
+               message: String,
+          diff --git a/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiHookRuntime.java b/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiHookRuntime.java
+          index 3d5f902..26f4d4d 100644
+          --- a/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiHookRuntime.java
+          +++ b/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiHookRuntime.java
+          @@ -4,8 +4,10 @@ import android.animation.Animator;
+           import android.animation.AnimatorListenerAdapter;
+           import android.animation.ValueAnimator;
+           import android.annotation.SuppressLint;
+          +import android.app.Activity;
+           import android.app.ActivityThread;
+           import android.app.BroadcastOptions;
+          +import android.app.KeyguardManager;
+           import android.content.BroadcastReceiver;
+           import android.content.Context;
+           import android.content.Intent;
+          @@ -72,15 +74,19 @@ import dev.codex.miuibackgesturehook.hooks.systemui.platform.LauncherConnectionO
+           import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiAndroid16Impl;
+           import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiAndroid17Impl;
+           import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiPlatformImpl;
+          +import dev.codex.miuibackgesturehook.tile.ContextualSearchTile;
+           import io.github.libxposed.api.XposedInterface;
+           
+           @SuppressLint({"PrivateApi", "DiscouragedPrivateApi"})
+           public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+               protected static final String STATUS_BAR_TRANSIENT_ARRAY = "systemui_status_bar_transient_appearance_array";
+          +    private static final long CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS = 2_000L;
+           
+               private volatile SystemUiPlatformImpl systemUiPlatformImpl;
+               private volatile LauncherConnectionObserver launcherConnection;
+               private final Handler launcherConnectionHandler = new Handler(Looper.getMainLooper());
+          +    private final Handler contextualSearchTileHandler = new Handler(Looper.getMainLooper());
+          +    private long lastContextualSearchTileUptime;
+               private volatile SharedPreferences contextualSearchStatePreferences;
+               private volatile Context contextualSearchStateContext;
+               private final SharedPreferences.OnSharedPreferenceChangeListener
+          @@ -7404,6 +7410,13 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                       @Override
+                       public void onReceive(Context receiverContext, Intent intent) {
+                           String action = intent == null ? null : intent.getAction();
+          +                if (ContextualSearchTile.ACTION_TRIGGER.equals(action)) {
+          +                    if (isOrderedBroadcast() && scheduleContextualSearchTile(
+          +                            this, receiverContext, intent, getSentFromUid(), getSentFromPackage())) {
+          +                        setResultCode(Activity.RESULT_OK);
+          +                    }
+          +                    return;
+          +                }
+                           if (MODULE_RUNTIME_STATUS_QUERY.equals(action)) {
+                               handleModuleRuntimeStatusQuery(receiverContext,
+                                       getSentFromUid(), getSentFromPackage(), intent);
+          @@ -7650,6 +7663,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                       filter.addAction(MODULE_CONTEXTUAL_SEARCH_TRIGGERED);
+                       filter.addAction(MODULE_RUNTIME_STATUS_QUERY);
+                       filter.addAction(MODULE_RUNTIME_STATUS_REPLY);
+          +            filter.addAction(ContextualSearchTile.ACTION_TRIGGER);
+                       appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+                       miuiOverviewReceiverContext = appContext;
+                       miuiOverviewReceiver = receiver;
+          @@ -7752,13 +7766,61 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                   }
+               }
+           
+          +    private boolean scheduleContextualSearchTile(BroadcastReceiver owner, Context context,
+          +                                                 Intent intent, int uid, String senderPackage) {
+          +        if (owner != miuiOverviewReceiver
+          +                || !isTrustedModuleBroadcastSender(context, uid, senderPackage)
+          +                || !isContextualSearchLongPressRuntimeEnabled()) {
+          +            return false;
+          +        }
+          +        long requestUptime = intent.getLongExtra(ContextualSearchTile.EXTRA_REQUEST_UPTIME, 0L);
+          +        long now = SystemClock.uptimeMillis();
+          +        int delay = intent.getIntExtra(ContextualSearchTile.EXTRA_DELAY, -1);
+          +        if (requestUptime <= lastContextualSearchTileUptime || requestUptime > now
+          +                || now - requestUptime > CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS
+          +                || delay < 0 || delay > ContextualSearchTile.MAX_DELAY_MS) {
+          +            return false;
+          +        }
+          +        lastContextualSearchTileUptime = requestUptime;
+          +        contextualSearchTileHandler.removeCallbacksAndMessages(null);
+          +        return contextualSearchTileHandler.postDelayed(() -> {
+          +            if (owner != miuiOverviewReceiver || requestUptime != lastContextualSearchTileUptime
+          +                    || SystemClock.uptimeMillis() - requestUptime
+          +                    > delay + CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS
+          +                    || !isContextualSearchLongPressRuntimeEnabled()) {
+          +                return;
+          +            }
+          +            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+          +            if (keyguard == null || keyguard.isKeyguardLocked()) {
+          +                return;
+          +            }
+          +            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
+          +                if (invokeContextualSearchService("Quick Settings tile")) {
+          +                    playContextualSearchHaptic(context);
+          +                }
+          +                return;
+          +            }
+          +            try {
+          +                Intent nativeRequest = new Intent(systemUiInputArbiterStateAction())
+          +                        .setPackage(miuiHomePackage(context))
+          +                        .putExtra(EXTRA_INPUT_ARBITER_GENERATION, systemUiInputArbiterGeneration)
+          +                        .putExtra(ContextualSearchTile.EXTRA_REQUEST_UPTIME, SystemClock.uptimeMillis())
+          +                        .putExtra("sender_uid", Process.myUid());
+          +                Bundle options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+          +                context.sendBroadcast(nativeRequest, null, options);
+          +            } catch (RuntimeException failure) {
+          +                moduleLog(Log.WARN, TAG, "Could not forward contextual-search tile request", failure);
+          +            }
+          +        }, delay);
+          +    }
+          +
+               protected void handleModuleRuntimeStatusQuery(Context context, int senderUid,
+                                                             String senderPackage,
+                                                             Intent intent) {
+                   if (context == null || intent == null) {
+                       return;
+                   }
+          -        if (!isTrustedModuleStatusSender(context, senderUid, senderPackage)) {
+          +        if (!isTrustedModuleBroadcastSender(context, senderUid, senderPackage)) {
+                       moduleLog(Log.WARN, TAG, "Rejected untrusted runtime status query"
+                               + ", uid=" + senderUid + ", package=" + senderPackage);
+                       return;
+          @@ -8012,8 +8074,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                   return false;
+               }
+           
+          -    protected boolean isTrustedModuleStatusSender(Context context, int uid,
+          -                                                  String senderPackage) {
+          +    protected boolean isTrustedModuleBroadcastSender(Context context, int uid,
+          +                                                     String senderPackage) {
+                   if (context == null || uid == Process.INVALID_UID
+                           || !MODULE_PACKAGE.equals(senderPackage)) {
+                       return false;
+          @@ -8022,7 +8084,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                       String[] packages = context.getPackageManager().getPackagesForUid(uid);
+                       return packages != null && Arrays.asList(packages).contains(MODULE_PACKAGE);
+                   } catch (Throwable throwable) {
+          -            moduleLog(Log.WARN, TAG, "Failed to validate module status sender uid=" + uid,
+          +            moduleLog(Log.WARN, TAG, "Failed to validate module broadcast sender uid=" + uid,
+                               throwable);
+                   }
+                   return false;
+          @@ -8037,6 +8099,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
+                   BroadcastReceiver receiver = miuiOverviewReceiver;
+                   Context receiverContext = miuiOverviewReceiverContext;
+                   miuiOverviewReceiver = null;
+          +        contextualSearchTileHandler.removeCallbacksAndMessages(null);
+                   acceptedInputToken.set(null);
+                   miuiOverviewReceiverContext = null;
+                   miuiLauncherOpenBreakAvailable = false;
+          diff --git a/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiInputRuntime.java b/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiInputRuntime.java
+          index e8487b1..76e0684 100644
+          --- a/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiInputRuntime.java
+          +++ b/app/src/main/java/dev/codex/miuibackgesturehook/hooks/systemui/SystemUiInputRuntime.java
+          @@ -502,7 +502,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
+                   });
+               }
+           
+          -    protected boolean invokeContextualSearchService() {
+          +    protected boolean invokeContextualSearchService(String source) {
+                   if (!isContextualSearchLongPressEnabled()) {
+                       return false;
+                   }
+          @@ -541,7 +541,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
+                       }
+                       startMethod.invoke(service, arguments);
+                       moduleLog(Log.INFO, TAG,
+          -                    "Requested contextual search from the navigation handle"
+          +                    "Requested contextual search from " + source
+                                       + ", signature=" + startMethod.toGenericString());
+                       return true;
+                   } catch (Throwable throwable) {
+          @@ -591,7 +591,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
+                           moduleLog(Log.INFO, TAG,
+                                   "Claimed navigation-handle long press for contextual search"
+                                           + ", displayId=" + displayId);
+          -                invokeContextualSearchService();
+          +                invokeContextualSearchService("the navigation handle");
+                       } catch (Throwable throwable) {
+                           moduleLog(Log.WARN, TAG,
+                                   "Failed to claim contextual-search long press", throwable);
+          diff --git a/app/src/main/java/dev/codex/miuibackgesturehook/tile/ContextualSearchTileService.kt b/app/src/main/java/dev/codex/miuibackgesturehook/tile/ContextualSearchTileService.kt
+          new file mode 100644
+          index 0000000..3c97fb3
+          --- /dev/null
+          +++ b/app/src/main/java/dev/codex/miuibackgesturehook/tile/ContextualSearchTileService.kt
+          @@ -0,0 +1,77 @@
+          +// SPDX-License-Identifier: Apache-2.0
+          +package dev.codex.miuibackgesturehook.tile
+          +
+          +import android.app.Activity
+          +import android.app.BroadcastOptions
+          +import android.app.PendingIntent
+          +import android.content.BroadcastReceiver
+          +import android.content.Context
+          +import android.content.Intent
+          +import android.content.SharedPreferences
+          +import android.os.Bundle
+          +import android.os.SystemClock
+          +import android.service.quicksettings.TileService
+          +import android.widget.Toast
+          +import dev.codex.miuibackgesturehook.NativeHookStatusProtocol
+          +import dev.codex.miuibackgesturehook.R
+          +
+          +object ContextualSearchTile {
+          +    const val ACTION_TRIGGER = "dev.codex.miuibackgesturehook.action.CONTEXTUAL_SEARCH_TILE"
+          +    const val EXTRA_REQUEST_UPTIME = "contextual_search_tile_uptime_ms"
+          +    const val EXTRA_DELAY = "tile_delay_ms"
+          +    const val MAX_DELAY_MS = 2000
+          +    const val DEFAULT_DELAY_MS = 400
+          +
+          +    fun preferences(context: Context): SharedPreferences =
+          +        context.getSharedPreferences("contextual_search_tile", Context.MODE_PRIVATE)
+          +
+          +    fun delayMs(preferences: SharedPreferences): Int =
+          +        preferences.getInt(EXTRA_DELAY, DEFAULT_DELAY_MS).coerceIn(0, MAX_DELAY_MS)
+          +}
+          +
+          +class ContextualSearchTileService : TileService() {
+          +    override fun onClick() {
+          +        super.onClick()
+          +        if (isLocked) unlockAndRun(::openTrigger) else openTrigger()
+          +    }
+          +
+          +    private fun openTrigger() {
+          +        val trigger = Intent(this, ContextualSearchTileActivity::class.java)
+          +            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          +        startActivityAndCollapse(
+          +            PendingIntent.getActivity(
+          +                this, 0, trigger, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT,
+          +            ),
+          +        )
+          +    }
+          +}
+          +
+          +/** Gives the control center a windowless launch target so the underlying app stays visible. */
+          +class ContextualSearchTileActivity : Activity() {
+          +    override fun onCreate(savedInstanceState: Bundle?) {
+          +        super.onCreate(savedInstanceState)
+          +        finish()
+          +        if (savedInstanceState != null) return
+          +
+          +        val app = applicationContext
+          +        val request = Intent(ContextualSearchTile.ACTION_TRIGGER)
+          +            .setPackage(NativeHookStatusProtocol.SYSTEM_UI_PACKAGE)
+          +            .putExtra(ContextualSearchTile.EXTRA_REQUEST_UPTIME, SystemClock.uptimeMillis())
+          +            .putExtra(
+          +                ContextualSearchTile.EXTRA_DELAY,
+          +                ContextualSearchTile.delayMs(ContextualSearchTile.preferences(app)),
+          +            )
+          +        val options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
+          +        app.sendOrderedBroadcast(
+          +            request, null, options,
+          +            object : BroadcastReceiver() {
+          +                override fun onReceive(context: Context, intent: Intent) {
+          +                    if (resultCode != RESULT_OK) {
+          +                        Toast.makeText(app, R.string.contextual_search_tile_unavailable, Toast.LENGTH_SHORT).show()
+          +                    }
+          +                }
+          +            },
+          +            null, RESULT_CANCELED, null, null,
+          +        )
+          +    }
+          +}
+          diff --git a/app/src/main/res/drawable/ic_contextual_search_tile.xml b/app/src/main/res/drawable/ic_contextual_search_tile.xml
+          new file mode 100644
+          index 0000000..edd14be
+          --- /dev/null
+          +++ b/app/src/main/res/drawable/ic_contextual_search_tile.xml
+          @@ -0,0 +1,9 @@
+          +<vector xmlns:android="http://schemas.android.com/apk/res/android"
+          +    android:width="24dp"
+          +    android:height="24dp"
+          +    android:viewportWidth="24"
+          +    android:viewportHeight="24">
+          +    <path
+          +        android:fillColor="@android:color/white"
+          +        android:pathData="M3,8V5a2,2 0,0 1,2 -2h3v2H5v3H3zM16,3h3a2,2 0,0 1,2 2v3h-2V5h-3V3zM19,16h2v3a2,2 0,0 1,-2 2h-3v-2h3v-3zM3,16h2v3h3v2H5a2,2 0,0 1,-2 -2v-3zM10.5,6a4.5,4.5 0,1 0,2.43 8.29L16,17.36L17.36,16l-3.07,-3.07A4.5,4.5 0,0 0,10.5 6zM10.5,8a2.5,2.5 0,1 1,0 5a2.5,2.5 0,0 1,0 -5z" />
+          +</vector>
+          diff --git a/app/src/main/res/values-zh-rCN/strings.xml b/app/src/main/res/values-zh-rCN/strings.xml
+          index 5f958b5..d8b9913 100644
+          --- a/app/src/main/res/values-zh-rCN/strings.xml
+          +++ b/app/src/main/res/values-zh-rCN/strings.xml
+          @@ -80,7 +80,11 @@
+               <string name="module_logging_title">详细模块日志</string>
+               <string name="module_logging_summary">保留信息日志；关闭后仍保留警告和错误日志</string>
+               <string name="contextual_search_title">Google 圈定即搜</string>
+          -    <string name="contextual_search_summary">长按可见的底部手势提示线启动圈定即搜，并要求 Google App 支持此功能。切换后会在下一次长按时生效。</string>
+          +    <string name="contextual_search_summary">长按底部手势提示线，或点按快捷设置磁贴启动圈定即搜。需要 Google App 支持此功能。</string>
+          +    <string name="contextual_search_tile_label">圈定即搜</string>
+          +    <string name="contextual_search_tile_delay">磁贴触发延迟（%1$d 毫秒）</string>
+          +    <string name="contextual_search_tile_summary">在快捷设置的编辑界面添加「圈定即搜」磁贴。如果搜索打开时面板还未收起，可以调高触发延迟。</string>
+          +    <string name="contextual_search_tile_unavailable">磁贴暂不可用，请检查模块中的「圈定即搜」是否已开启。</string>
+               <string name="contextual_search_live_translate_title">圈定即搜内实时翻译</string>
+               <string name="contextual_search_live_translate_summary">在圈定即搜浮层中显示“全屏翻译”按钮。首次使用可能需要通过系统录屏授权。</string>
+               <string name="contextual_search_live_translate_scope_request">请在 LSPosed 通知中批准 Google 应用作用域请求；批准前此选项将保持关闭。</string>
+          diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+          index 4f7e500..5186926 100644
+          --- a/app/src/main/res/values/strings.xml
+          +++ b/app/src/main/res/values/strings.xml
+          @@ -82,7 +82,11 @@
+               <string name="module_logging_title">Detailed module logs</string>
+               <string name="module_logging_summary">Keep informational logs enabled; warnings and errors are always kept</string>
+               <string name="contextual_search_title">Google Circle to Search</string>
+          -    <string name="contextual_search_summary">Long-press the visible gesture handle to start contextual search. Google App support is required. Changes apply on the next long press.</string>
+          +    <string name="contextual_search_summary">Start Circle to Search from the gesture handle or the Quick Settings tile. Google App support is required.</string>
+          +    <string name="contextual_search_tile_label">Circle to Search</string>
+          +    <string name="contextual_search_tile_delay">Tile trigger delay (%1$d ms)</string>
+          +    <string name="contextual_search_tile_summary">Add the Circle to Search tile from the Quick Settings editor. Adjust the delay if the panel is still visible when search opens.</string>
+          +    <string name="contextual_search_tile_unavailable">Tile unavailable. Check that Circle to Search is enabled in the module.</string>
+               <string name="contextual_search_live_translate_title">Live Translate in Circle to Search</string>
+               <string name="contextual_search_live_translate_summary">Show the full-screen translation action in the Circle to Search overlay. The first use maybe require system screen-capture consent.</string>
+               <string name="contextual_search_live_translate_scope_request">Approve the Google App scope request in the LSPosed notification. This option remains off until approval.</string>
+          diff --git a/docs/runtime-contracts.md b/docs/runtime-contracts.md
+          index e334dbd..1a09c62 100644
+          --- a/docs/runtime-contracts.md
+          +++ b/docs/runtime-contracts.md
+          @@ -177,6 +177,10 @@ component, so launcher-owned settings do not become idle Home by package-name in
+           - Platform caller identity is SystemUI on Android 16 and MiuiHome on Android 17+. The Google
+             provider callback has separate exact-package authentication. Preserve Google's capture,
+             context, consent, upload, translation and submission flows.
+          +- The Quick Settings tile requires the same CTS opt-in. SystemUI checks the module's shared
+          +  package identity and UID, waits for the configured panel-close delay, and rechecks keyguard
+          +  and the opt-in. On Android 17+ it sends a short-lived, generation-bound request through
+          +  the existing authenticated launcher carrier. The launcher reuses the resolved CTS helper.
+           - Live Translate and Lensient/Ask Screen remain independently gated and default off. Live
+             Translate also requires CTS; Ask Screen preserves non-OMNI entrypoints and Google's own
+             model/hint decisions. Resolve semantic markers and ownership/call relationships rather than
+          diff --git a/miui-home-hyos-native/miui_home_native_hook.cpp b/miui-home-hyos-native/miui_home_native_hook.cpp
+          index 88bf02b..6ac99bb 100644
+          --- a/miui-home-hyos-native/miui_home_native_hook.cpp
+          +++ b/miui-home-hyos-native/miui_home_native_hook.cpp
+          @@ -332,6 +332,7 @@ uint32_t g_native_receiver_state = 0;
+           int64_t g_systemui_arbiter_generation = 0;
+           uint32_t g_systemui_arbiter_ready = 0;
+           __attribute__((used)) volatile uint32_t g_contextual_search_enabled = 0;
+          +volatile int64_t g_last_contextual_search_tile_uptime = 0;
+           uint32_t g_entry_reported = 0;
+           uint32_t g_business_hook_state = 0;
+           uint32_t g_arbiter_bridge_hook_state = 0;
+          @@ -789,6 +790,8 @@ constexpr char kArbiterStateAction[] =
+           constexpr char kArbiterStateCarrierAction[] = "com.android.systemui.fsgesture";
+           constexpr char kContextualSearchEnabledExtra[] =
+                   "contextual_search_enabled";
+          +constexpr char kContextualSearchTileUptimeExtra[] =
+          +        "contextual_search_tile_uptime_ms";
+           constexpr char kPlatformContextualSearchFeature[] =
+                   "android.software.contextualsearch";
+           constexpr char kGoogleContextualSearchFeature[] =
+          @@ -1249,6 +1252,8 @@ bool HasArbiterStateMarker(void* intent) {
+                       generation > 0;
+           }
+           
+          +void HandleContextualSearchTile(void* intent, void* extras, int64_t request_uptime);
+          +
+           __attribute__((noinline))
+           bool TryCallOriginalBroadcastReceiverOnReceive(void* receiver, void* context,
+                                                          void* intent) {
+          @@ -1278,6 +1283,16 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
+               const bool arbiter_action = IntentActionEquals(intent, kArbiterStateAction) ||
+                       IntentActionEquals(intent, kArbiterStateCarrierAction);
+               if (arbiter_action && HasArbiterStateMarker(intent)) {
+          +        const auto get_extras = ResolveLauncherSymbol<IntentGetExtrasFn>("Intent_get_extras");
+          +        void* extras = get_extras != nullptr ? get_extras(intent) : nullptr;
+          +        int64_t tile_uptime = 0;
+          +        if (ReadNativeI64(extras, kContextualSearchTileUptimeExtra, &tile_uptime)) {
+          +            if (TryCallOriginalBroadcastReceiverOnReceive(receiver, context, intent)) {
+          +                // Re-read borrowed extras after the Xiaomi receiver has run.
+          +                HandleContextualSearchTile(intent, get_extras(intent), tile_uptime);
+          +            }
+          +            return;
+          +        }
+                   __atomic_fetch_add(&g_arbiter_state_marked_count, uint32_t{1},
+                                      __ATOMIC_RELAXED);
+                   ObserveArbiterStateIntent(intent);
+          @@ -2145,6 +2160,45 @@ int64_t MonotonicMillis() {
+               return static_cast<int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+           }
+           
+          +void HandleContextualSearchTile(void* intent, void* extras, int64_t request_uptime) {
+          +    const auto get_sender = ResolveLauncherSymbol<IntentGetSenderPackageFn>(
+          +            "Intent_get_sender_package_name");
+          +    if (get_sender == nullptr || !IsLauncherProcess()) return;
+          +
+          +    const BorrowedROptionRString sender = get_sender(intent);
+          +    int32_t sender_uid = -1;
+          +    int64_t generation = 0;
+          +    if (sender.tag != 0u || sender.data == nullptr ||
+          +            sender.length != ConstStringLength(kSystemUiPackage) ||
+          +            memcmp(sender.data, kSystemUiPackage, sender.length) != 0 ||
+          +            !ReadNativeI32(extras, "sender_uid", &sender_uid) ||
+          +            !VerifySystemUiUid(sender_uid) ||
+          +            !ReadNativeI64(extras, "input_arbiter_generation", &generation) ||
+          +            generation != AtomicLoad(&g_systemui_arbiter_generation)) {
+          +        return;
+          +    }
+          +
+          +    const int64_t now = MonotonicMillis();
+          +    int64_t previous = AtomicLoad(&g_last_contextual_search_tile_uptime);
+          +    const auto invoke = reinterpret_cast<ContextualSearchInvokeFn>(
+          +            AtomicLoad(&g_contextual_search_invoke));
+          +    if (request_uptime <= previous || request_uptime > now || now - request_uptime > 2000 ||
+          +            AtomicLoad(&g_contextual_search_enabled) == 0u ||
+          +            AtomicLoad(&g_contextual_long_press_hook_state) != 3u || invoke == nullptr ||
+          +            !__atomic_compare_exchange_n(&g_last_contextual_search_tile_uptime, &previous,
+          +                    request_uptime, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+          +        return;
+          +    }
+          +
+          +    // Use the same resolved Xiaomi helper and provider entrypoint as the handle.
+          +    const uint8_t result = invoke(uint32_t{1});
+          +    Log(ANDROID_LOG_INFO, result != 0u ? "Quick Settings CTS tile invoked"
+          +                                      : "Quick Settings CTS tile invocation failed");
+          +    if (result != 0u && !SendNativeBroadcast(kContextualSearchTriggeredAction, nullptr)) {
+          +        Log(ANDROID_LOG_WARN, "contextual-search trigger haptic signal could not reach SystemUI");
+          +    }
+          +}
+          +
+           // Returns true only for an authenticated SystemUI handoff intent.
+           bool HandleReturnHomeHandoff(void* intent) {
+               IntentGetSenderPackageFn get_sender =
+          CTS_PATCH
+          git apply --check "$patch_file"
+          git apply --index "$patch_file"
+          git diff --cached --check
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "Add a Circle to Search Quick Settings tile"
+          git push origin "HEAD:refs/heads/$branch"
+          printf '[Open the setup pull request](%s)\n' "$compare" >> "$GITHUB_STEP_SUMMARY"
