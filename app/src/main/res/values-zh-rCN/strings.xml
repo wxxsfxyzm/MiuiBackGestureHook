@@ -80,7 +80,11 @@
     <string name="module_logging_title">详细模块日志</string>
     <string name="module_logging_summary">保留信息日志；关闭后仍保留警告和错误日志</string>
     <string name="contextual_search_title">Google 圈定即搜</string>
-    <string name="contextual_search_summary">长按可见的底部手势提示线启动圈定即搜，并要求 Google App 支持此功能。切换后会在下一次长按时生效。</string>
+    <string name="contextual_search_summary">长按底部手势提示线，或点按快捷设置磁贴启动圈定即搜。需要 Google App 支持此功能。</string>
+    <string name="contextual_search_tile_label">圈定即搜</string>
+    <string name="contextual_search_tile_delay">磁贴触发延迟（%1$d 毫秒）</string>
+    <string name="contextual_search_tile_summary">在快捷设置的编辑界面添加「圈定即搜」磁贴。如果搜索打开时面板还未收起，可以调高触发延迟。</string>
+    <string name="contextual_search_tile_unavailable">磁贴暂不可用，请检查模块中的「圈定即搜」是否已开启。</string>
     <string name="contextual_search_live_translate_title">圈定即搜内实时翻译</string>
     <string name="contextual_search_live_translate_summary">在圈定即搜浮层中显示“全屏翻译”按钮。首次使用可能需要通过系统录屏授权。</string>
     <string name="contextual_search_live_translate_scope_request">请在 LSPosed 通知中批准 Google 应用作用域请求；批准前此选项将保持关闭。</string>

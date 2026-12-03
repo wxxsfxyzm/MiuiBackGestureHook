@@ -10,9 +10,15 @@ native entry protects its exact inline and PLT/GOT hook pages from Xiaomi's
 
 Optional integrations (off by default):
 
-- Circle to Search from the gesture handle;
+- Circle to Search from the gesture handle or the Quick Settings tile;
 - Google App full-screen Live Translate, with the platform screen-capture consent
   flow unchanged.
+
+To use the tile, enable Google Circle to Search in the module settings, open
+the Quick Settings editor, and add **Circle to Search**. Tap it to close the
+panel and search the current screen. Long-press it to open the module's Circle
+to Search settings, where the tile delay can be adjusted from 0 to 2000 ms
+(400 ms by default).
 
 The fullscreen back behavior dropdown shares a settings card with Side trigger area.
 “Show system bars first” preserves the default AOSP policy; “Go back directly” lets the

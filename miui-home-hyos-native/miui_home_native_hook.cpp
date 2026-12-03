@@ -332,6 +332,7 @@ uint32_t g_native_receiver_state = 0;
 int64_t g_systemui_arbiter_generation = 0;
 uint32_t g_systemui_arbiter_ready = 0;
 __attribute__((used)) volatile uint32_t g_contextual_search_enabled = 0;
+volatile int64_t g_last_contextual_search_tile_uptime = 0;
 uint32_t g_entry_reported = 0;
 uint32_t g_business_hook_state = 0;
 uint32_t g_arbiter_bridge_hook_state = 0;
@@ -789,6 +790,8 @@ constexpr char kArbiterStateAction[] =
 constexpr char kArbiterStateCarrierAction[] = "com.android.systemui.fsgesture";
 constexpr char kContextualSearchEnabledExtra[] =
         "contextual_search_enabled";
+constexpr char kContextualSearchTileUptimeExtra[] =
+        "contextual_search_tile_uptime_ms";
 constexpr char kPlatformContextualSearchFeature[] =
         "android.software.contextualsearch";
 constexpr char kGoogleContextualSearchFeature[] =
@@ -1249,6 +1252,8 @@ bool HasArbiterStateMarker(void* intent) {
             generation > 0;
 }
 
+void HandleContextualSearchTile(void* intent, void* extras, int64_t request_uptime);
+
 __attribute__((noinline))
 bool TryCallOriginalBroadcastReceiverOnReceive(void* receiver, void* context,
                                                void* intent) {
@@ -1278,6 +1283,16 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
     const bool arbiter_action = IntentActionEquals(intent, kArbiterStateAction) ||
             IntentActionEquals(intent, kArbiterStateCarrierAction);
     if (arbiter_action && HasArbiterStateMarker(intent)) {
+        const auto get_extras = ResolveLauncherSymbol<IntentGetExtrasFn>("Intent_get_extras");
+        void* extras = get_extras != nullptr ? get_extras(intent) : nullptr;
+        int64_t tile_uptime = 0;
+        if (ReadNativeI64(extras, kContextualSearchTileUptimeExtra, &tile_uptime)) {
+            if (TryCallOriginalBroadcastReceiverOnReceive(receiver, context, intent)) {
+                // Re-read borrowed extras after the Xiaomi receiver has run.
+                HandleContextualSearchTile(intent, get_extras(intent), tile_uptime);
+            }
+            return;
+        }
         __atomic_fetch_add(&g_arbiter_state_marked_count, uint32_t{1},
                            __ATOMIC_RELAXED);
         ObserveArbiterStateIntent(intent);
@@ -2143,6 +2158,45 @@ int64_t MonotonicMillis() {
     timespec now{};
     clock_gettime(CLOCK_MONOTONIC, &now);
     return static_cast<int64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+}
+
+void HandleContextualSearchTile(void* intent, void* extras, int64_t request_uptime) {
+    const auto get_sender = ResolveLauncherSymbol<IntentGetSenderPackageFn>(
+            "Intent_get_sender_package_name");
+    if (get_sender == nullptr || !IsLauncherProcess()) return;
+
+    const BorrowedROptionRString sender = get_sender(intent);
+    int32_t sender_uid = -1;
+    int64_t generation = 0;
+    if (sender.tag != 0u || sender.data == nullptr ||
+            sender.length != ConstStringLength(kSystemUiPackage) ||
+            memcmp(sender.data, kSystemUiPackage, sender.length) != 0 ||
+            !ReadNativeI32(extras, "sender_uid", &sender_uid) ||
+            !VerifySystemUiUid(sender_uid) ||
+            !ReadNativeI64(extras, "input_arbiter_generation", &generation) ||
+            generation != AtomicLoad(&g_systemui_arbiter_generation)) {
+        return;
+    }
+
+    const int64_t now = MonotonicMillis();
+    int64_t previous = AtomicLoad(&g_last_contextual_search_tile_uptime);
+    const auto invoke = reinterpret_cast<ContextualSearchInvokeFn>(
+            AtomicLoad(&g_contextual_search_invoke));
+    if (request_uptime <= previous || request_uptime > now || now - request_uptime > 2000 ||
+            AtomicLoad(&g_contextual_search_enabled) == 0u ||
+            AtomicLoad(&g_contextual_long_press_hook_state) != 3u || invoke == nullptr ||
+            !__atomic_compare_exchange_n(&g_last_contextual_search_tile_uptime, &previous,
+                    request_uptime, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+
+    // Use the same resolved Xiaomi helper and provider entrypoint as the handle.
+    const uint8_t result = invoke(uint32_t{1});
+    Log(ANDROID_LOG_INFO, result != 0u ? "Quick Settings CTS tile invoked"
+                                      : "Quick Settings CTS tile invocation failed");
+    if (result != 0u && !SendNativeBroadcast(kContextualSearchTriggeredAction, nullptr)) {
+        Log(ANDROID_LOG_WARN, "contextual-search trigger haptic signal could not reach SystemUI");
+    }
 }
 
 // Returns true only for an authenticated SystemUI handoff intent.

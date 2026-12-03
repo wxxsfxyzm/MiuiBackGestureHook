@@ -4,8 +4,10 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
+import android.app.Activity;
 import android.app.ActivityThread;
 import android.app.BroadcastOptions;
+import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -72,15 +74,19 @@ import dev.codex.miuibackgesturehook.hooks.systemui.platform.LauncherConnectionO
 import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiAndroid16Impl;
 import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiAndroid17Impl;
 import dev.codex.miuibackgesturehook.hooks.systemui.platform.SystemUiPlatformImpl;
+import dev.codex.miuibackgesturehook.tile.ContextualSearchTile;
 import io.github.libxposed.api.XposedInterface;
 
 @SuppressLint({"PrivateApi", "DiscouragedPrivateApi"})
 public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     protected static final String STATUS_BAR_TRANSIENT_ARRAY = "systemui_status_bar_transient_appearance_array";
+    private static final long CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS = 2_000L;
 
     private volatile SystemUiPlatformImpl systemUiPlatformImpl;
     private volatile LauncherConnectionObserver launcherConnection;
     private final Handler launcherConnectionHandler = new Handler(Looper.getMainLooper());
+    private final Handler contextualSearchTileHandler = new Handler(Looper.getMainLooper());
+    private long lastContextualSearchTileUptime;
     private volatile SharedPreferences contextualSearchStatePreferences;
     private volatile Context contextualSearchStateContext;
     private final SharedPreferences.OnSharedPreferenceChangeListener
@@ -7404,6 +7410,13 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             @Override
             public void onReceive(Context receiverContext, Intent intent) {
                 String action = intent == null ? null : intent.getAction();
+                if (ContextualSearchTile.ACTION_TRIGGER.equals(action)) {
+                    if (isOrderedBroadcast() && scheduleContextualSearchTile(
+                            this, receiverContext, intent, getSentFromUid(), getSentFromPackage())) {
+                        setResultCode(Activity.RESULT_OK);
+                    }
+                    return;
+                }
                 if (MODULE_RUNTIME_STATUS_QUERY.equals(action)) {
                     handleModuleRuntimeStatusQuery(receiverContext,
                             getSentFromUid(), getSentFromPackage(), intent);
@@ -7650,6 +7663,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             filter.addAction(MODULE_CONTEXTUAL_SEARCH_TRIGGERED);
             filter.addAction(MODULE_RUNTIME_STATUS_QUERY);
             filter.addAction(MODULE_RUNTIME_STATUS_REPLY);
+            filter.addAction(ContextualSearchTile.ACTION_TRIGGER);
             appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
             miuiOverviewReceiverContext = appContext;
             miuiOverviewReceiver = receiver;
@@ -7752,13 +7766,61 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         }
     }
 
+    private boolean scheduleContextualSearchTile(BroadcastReceiver owner, Context context,
+                                                 Intent intent, int uid, String senderPackage) {
+        if (owner != miuiOverviewReceiver
+                || !isTrustedModuleBroadcastSender(context, uid, senderPackage)
+                || !isContextualSearchLongPressRuntimeEnabled()) {
+            return false;
+        }
+        long requestUptime = intent.getLongExtra(ContextualSearchTile.EXTRA_REQUEST_UPTIME, 0L);
+        long now = SystemClock.uptimeMillis();
+        int delay = intent.getIntExtra(ContextualSearchTile.EXTRA_DELAY, -1);
+        if (requestUptime <= lastContextualSearchTileUptime || requestUptime > now
+                || now - requestUptime > CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS
+                || delay < 0 || delay > ContextualSearchTile.MAX_DELAY_MS) {
+            return false;
+        }
+        lastContextualSearchTileUptime = requestUptime;
+        contextualSearchTileHandler.removeCallbacksAndMessages(null);
+        return contextualSearchTileHandler.postDelayed(() -> {
+            if (owner != miuiOverviewReceiver || requestUptime != lastContextualSearchTileUptime
+                    || SystemClock.uptimeMillis() - requestUptime
+                    > delay + CONTEXTUAL_SEARCH_TILE_REQUEST_TIMEOUT_MS
+                    || !isContextualSearchLongPressRuntimeEnabled()) {
+                return;
+            }
+            KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+            if (keyguard == null || keyguard.isKeyguardLocked()) {
+                return;
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.CINNAMON_BUN) {
+                if (invokeContextualSearchService("Quick Settings tile")) {
+                    playContextualSearchHaptic(context);
+                }
+                return;
+            }
+            try {
+                Intent nativeRequest = new Intent(systemUiInputArbiterStateAction())
+                        .setPackage(miuiHomePackage(context))
+                        .putExtra(EXTRA_INPUT_ARBITER_GENERATION, systemUiInputArbiterGeneration)
+                        .putExtra(ContextualSearchTile.EXTRA_REQUEST_UPTIME, SystemClock.uptimeMillis())
+                        .putExtra("sender_uid", Process.myUid());
+                Bundle options = BroadcastOptions.makeBasic().setShareIdentityEnabled(true).toBundle();
+                context.sendBroadcast(nativeRequest, null, options);
+            } catch (RuntimeException failure) {
+                moduleLog(Log.WARN, TAG, "Could not forward contextual-search tile request", failure);
+            }
+        }, delay);
+    }
+
     protected void handleModuleRuntimeStatusQuery(Context context, int senderUid,
                                                   String senderPackage,
                                                   Intent intent) {
         if (context == null || intent == null) {
             return;
         }
-        if (!isTrustedModuleStatusSender(context, senderUid, senderPackage)) {
+        if (!isTrustedModuleBroadcastSender(context, senderUid, senderPackage)) {
             moduleLog(Log.WARN, TAG, "Rejected untrusted runtime status query"
                     + ", uid=" + senderUid + ", package=" + senderPackage);
             return;
@@ -8012,8 +8074,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         return false;
     }
 
-    protected boolean isTrustedModuleStatusSender(Context context, int uid,
-                                                  String senderPackage) {
+    protected boolean isTrustedModuleBroadcastSender(Context context, int uid,
+                                                     String senderPackage) {
         if (context == null || uid == Process.INVALID_UID
                 || !MODULE_PACKAGE.equals(senderPackage)) {
             return false;
@@ -8022,7 +8084,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             String[] packages = context.getPackageManager().getPackagesForUid(uid);
             return packages != null && Arrays.asList(packages).contains(MODULE_PACKAGE);
         } catch (Throwable throwable) {
-            moduleLog(Log.WARN, TAG, "Failed to validate module status sender uid=" + uid,
+            moduleLog(Log.WARN, TAG, "Failed to validate module broadcast sender uid=" + uid,
                     throwable);
         }
         return false;
@@ -8037,6 +8099,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         BroadcastReceiver receiver = miuiOverviewReceiver;
         Context receiverContext = miuiOverviewReceiverContext;
         miuiOverviewReceiver = null;
+        contextualSearchTileHandler.removeCallbacksAndMessages(null);
         acceptedInputToken.set(null);
         miuiOverviewReceiverContext = null;
         miuiLauncherOpenBreakAvailable = false;

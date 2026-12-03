@@ -28,5 +28,31 @@
         <activity
             android:name=".activity.ContextualSearchSettingsActivity"
             android:exported="false" />
+        <activity-alias
+            android:name=".activity.ContextualSearchTilePreferences"
+            android:exported="true"
+            android:targetActivity=".activity.ContextualSearchSettingsActivity">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+        <activity
+            android:name=".tile.ContextualSearchTileActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+        <service
+            android:name=".tile.ContextualSearchTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_contextual_search_tile"
+            android:label="@string/contextual_search_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

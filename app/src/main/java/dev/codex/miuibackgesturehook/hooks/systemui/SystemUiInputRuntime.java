@@ -502,7 +502,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
         });
     }
 
-    protected boolean invokeContextualSearchService() {
+    protected boolean invokeContextualSearchService(String source) {
         if (!isContextualSearchLongPressEnabled()) {
             return false;
         }
@@ -541,7 +541,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             }
             startMethod.invoke(service, arguments);
             moduleLog(Log.INFO, TAG,
-                    "Requested contextual search from the navigation handle"
+                    "Requested contextual search from " + source
                             + ", signature=" + startMethod.toGenericString());
             return true;
         } catch (Throwable throwable) {
@@ -591,7 +591,7 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 moduleLog(Log.INFO, TAG,
                         "Claimed navigation-handle long press for contextual search"
                                 + ", displayId=" + displayId);
-                invokeContextualSearchService();
+                invokeContextualSearchService("the navigation handle");
             } catch (Throwable throwable) {
                 moduleLog(Log.WARN, TAG,
                         "Failed to claim contextual-search long press", throwable);

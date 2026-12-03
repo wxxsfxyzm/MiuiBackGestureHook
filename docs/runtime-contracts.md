@@ -177,6 +177,10 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - Platform caller identity is SystemUI on Android 16 and MiuiHome on Android 17+. The Google
   provider callback has separate exact-package authentication. Preserve Google's capture,
   context, consent, upload, translation and submission flows.
+- The Quick Settings tile requires the same CTS opt-in. SystemUI checks the module's shared
+  package identity and UID, waits for the configured panel-close delay, and rechecks keyguard
+  and the opt-in. On Android 17+ it sends a short-lived, generation-bound request through
+  the existing authenticated launcher carrier. The launcher reuses the resolved CTS helper.
 - Live Translate and Lensient/Ask Screen remain independently gated and default off. Live
   Translate also requires CTS; Ask Screen preserves non-OMNI entrypoints and Google's own
   model/hint decisions. Resolve semantic markers and ownership/call relationships rather than

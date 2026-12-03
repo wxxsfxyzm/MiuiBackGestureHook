@@ -82,7 +82,11 @@
     <string name="module_logging_title">Detailed module logs</string>
     <string name="module_logging_summary">Keep informational logs enabled; warnings and errors are always kept</string>
     <string name="contextual_search_title">Google Circle to Search</string>
-    <string name="contextual_search_summary">Long-press the visible gesture handle to start contextual search. Google App support is required. Changes apply on the next long press.</string>
+    <string name="contextual_search_summary">Start Circle to Search from the gesture handle or the Quick Settings tile. Google App support is required.</string>
+    <string name="contextual_search_tile_label">Circle to Search</string>
+    <string name="contextual_search_tile_delay">Tile trigger delay (%1$d ms)</string>
+    <string name="contextual_search_tile_summary">Add the Circle to Search tile from the Quick Settings editor. Adjust the delay if the panel is still visible when search opens.</string>
+    <string name="contextual_search_tile_unavailable">Tile unavailable. Check that Circle to Search is enabled in the module.</string>
     <string name="contextual_search_live_translate_title">Live Translate in Circle to Search</string>
     <string name="contextual_search_live_translate_summary">Show the full-screen translation action in the Circle to Search overlay. The first use maybe require system screen-capture consent.</string>
     <string name="contextual_search_live_translate_scope_request">Approve the Google App scope request in the LSPosed notification. This option remains off until approval.</string>

@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -40,10 +41,12 @@ import androidx.compose.ui.unit.dp
 import dev.codex.miuibackgesturehook.ModuleApplication
 import dev.codex.miuibackgesturehook.PredictiveBackPreferences
 import dev.codex.miuibackgesturehook.R
+import dev.codex.miuibackgesturehook.tile.ContextualSearchTile
 import dev.codex.miuibackgesturehook.util.MiuixProgressiveAppBarSurface
 import dev.codex.miuibackgesturehook.util.rememberMiuixBlurBackdrop
 import io.github.libxposed.service.XposedService
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +60,7 @@ import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
@@ -79,12 +83,14 @@ class ContextualSearchSettingsActivity :
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val tilePreferences = ContextualSearchTile.preferences(this)
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MiuixTheme(colors = colors) {
                 ContextualSearchSettingsScreen(
                     service = xposedService,
                     serviceStateObserved = serviceStateObserved,
+                    tilePreferences = tilePreferences,
                     onClose = { finish() },
                 )
             }
@@ -177,6 +183,7 @@ private suspend fun ensureGoogleAppScope(service: XposedService): GoogleAppScope
 private fun ContextualSearchSettingsScreen(
     service: XposedService?,
     serviceStateObserved: Boolean,
+    tilePreferences: SharedPreferences,
     onClose: () -> Unit,
 ) {
     val configurationErrorMessage = stringResource(R.string.predictive_back_config_error)
@@ -578,6 +585,9 @@ private fun ContextualSearchSettingsScreen(
                         )
                     }
                 }
+                item(key = "contextual_search_tile") {
+                    ContextualSearchTileDelayCard(tilePreferences)
+                }
                 if (statusMessage != null) {
                     item(key = "contextual_search_status") {
                         ContextualSearchStatusCard(
@@ -591,6 +601,36 @@ private fun ContextualSearchSettingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ContextualSearchTileDelayCard(preferences: SharedPreferences) {
+    var delayMs by remember(preferences) { mutableStateOf(ContextualSearchTile.delayMs(preferences)) }
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp),
+        insideMargin = PaddingValues(16.dp),
+    ) {
+        Column {
+            Text(
+                text = stringResource(R.string.contextual_search_tile_delay, delayMs),
+                style = MiuixTheme.textStyles.title4,
+            )
+            Text(
+                text = stringResource(R.string.contextual_search_tile_summary),
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                style = MiuixTheme.textStyles.body2,
+            )
+            Slider(
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                value = delayMs.toFloat(),
+                valueRange = 0f..ContextualSearchTile.MAX_DELAY_MS.toFloat(),
+                onValueChange = { delayMs = it.roundToInt() },
+                onValueChangeFinished = {
+                    preferences.edit().putInt(ContextualSearchTile.EXTRA_DELAY, delayMs).apply()
+                },
+            )
         }
     }
 }
