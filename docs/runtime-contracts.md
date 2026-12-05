@@ -86,9 +86,24 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - Keep Xiaomi's reversible in-app OPEN interruption beside the ordinary AOSP predictive path.
   Capture transitions on their owner and verify animators on the animation executor. Native
   animators finish/reverse themselves; input code consumes immutable identity-bound snapshots.
-- If the exact accepted OPEN normally loses reversibility while input is down, an ordinary Shell
-  handoff can use accumulated coordinates. Cancellation, replacement or stale input is not that
-  handoff. An accepted native merge and an ordinary BACK must never both commit the attempt.
+- Bind the exact reversible in-app OPEN to the matching accepted stream at the intent threshold.
+  This choice survives pilfer and the first MOVE without looking for a different OPEN. A stream
+  with a bound OPEN does not require a predictive Shell session slot to pilfer. When a predictive start
+  is blocked by an unreleased session from an earlier stream, request one outstanding recovery
+  check for that session on the Shell owner. Keep the new stream unpilfered if the slot is still
+  unavailable at its intent threshold. Retire only the exact abandoned session after Shell is
+  idle, and apply its completion once on SystemUI main. A session cannot resolve another
+  start or session's ownership guard.
+- If an exact older `TYPE_CALLBACK` session never entered release, a later authenticated
+  physical `DOWN` on the same device, source and display may prove that its stream was
+  replaced. Cancel only that matching session on the Shell owner with `triggerBack=false`.
+  Different input identity, owner, tracker or navigation keeps the original fail-closed path.
+- Only a current natural end of the bound OPEN while input is held can hand the stream to Shell
+  using the accumulated coordinates. If the exact older Shell session still holds the slot, its
+  completion can resume the handoff once, while the same stream is held. Release can interrupt
+  only a still-reversible bound OPEN. Invalidation, replacement, cancellation and stale input
+  cannot initiate a handoff. An accepted native merge and an ordinary BACK must never both
+  commit the attempt.
 - Launcher OPEN uses a distinct native remote-animation owner. Availability is published only
   after its native state is current, and commands revalidate the same generation at commit.
   Missing/rejected commands receive only the existing one-BACK fallback; cancellation sends none.
