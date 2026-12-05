@@ -61,6 +61,44 @@ final class ShellSessionSlotPolicy {
         }
     }
 
+    static void enqueueCancellation(AtomicBoolean queued, Executor owner,
+                                    BooleanSupplier isStillEligible, Runnable cancel) {
+        if (!queued.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            owner.execute(() -> {
+                try {
+                    if (isStillEligible.getAsBoolean()) {
+                        cancel.run();
+                    }
+                } finally {
+                    queued.set(false);
+                }
+            });
+        } catch (RuntimeException failure) {
+            queued.set(false);
+            throw failure;
+        }
+    }
+
+    static boolean shouldCancelReplacedCallbackSession(
+            boolean olderStream, boolean callbackNavigation,
+            boolean hasSessionInput, boolean hasCurrentInput,
+            long sessionDownTime, int sessionDeviceId,
+            int sessionSource, int sessionDisplayId,
+            long currentDownTime, int currentDeviceId,
+            int currentSource, int currentDisplayId) {
+        return olderStream
+                && callbackNavigation
+                && hasSessionInput
+                && hasCurrentInput
+                && currentDownTime > sessionDownTime
+                && currentDeviceId == sessionDeviceId
+                && currentSource == sessionSource
+                && currentDisplayId == sessionDisplayId;
+    }
+
     // Access is guarded by the driver's lifecycle lock.
     static final class UncertainOwners {
         private final Set<Object> pending = Collections.newSetFromMap(new IdentityHashMap<>());

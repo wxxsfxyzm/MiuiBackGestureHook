@@ -94,6 +94,10 @@ component, so launcher-owned settings do not become idle Home by package-name in
   unavailable at its intent threshold. Retire only the exact abandoned session after Shell is
   idle, and apply its completion once on SystemUI main. A session cannot resolve another
   start or session's ownership guard.
+- If an exact older `TYPE_CALLBACK` session never entered release, a later authenticated
+  physical `DOWN` on the same device, source and display may prove that its stream was
+  replaced. Cancel only that matching session on the Shell owner with `triggerBack=false`.
+  Different input identity, owner, tracker or navigation keeps the original fail-closed path.
 - Only a current natural end of the bound OPEN while input is held can hand the stream to Shell
   using the accumulated coordinates. If the exact older Shell session still holds the slot, its
   completion can resume the handoff once, while the same stream is held. Release can interrupt

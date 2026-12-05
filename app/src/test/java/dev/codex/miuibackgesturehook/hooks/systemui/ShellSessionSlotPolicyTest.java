@@ -114,6 +114,74 @@ public class ShellSessionSlotPolicyTest {
     }
 
     @Test
+    public void cancelsOlderCallbackWhenNewPhysicalStreamReplacesIt() {
+        assertTrue(shouldCancelReplacedCallback(true, true,
+                true, true, 100L, 2, 4098, 0, 101L, 2, 4098, 0));
+    }
+
+    @Test
+    public void doesNotCancelCallbackWithoutANewerPhysicalStream() {
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                true, true, 100L, 2, 4098, 0, 100L, 2, 4098, 0));
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                true, true, 100L, 2, 4098, 0, 101L, 3, 4098, 0));
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                true, true, 100L, 2, 4098, 0, 101L, 2, 8194, 0));
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                true, true, 100L, 2, 4098, 0, 101L, 2, 4098, 1));
+    }
+
+    @Test
+    public void doesNotCancelWithoutExactCallbackAndInputOwnership() {
+        assertFalse(shouldCancelReplacedCallback(false, true,
+                true, true, 100L, 2, 4098, 0, 101L, 2, 4098, 0));
+        assertFalse(shouldCancelReplacedCallback(true, false,
+                true, true, 100L, 2, 4098, 0, 101L, 2, 4098, 0));
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                false, true, 100L, 2, 4098, 0, 101L, 2, 4098, 0));
+        assertFalse(shouldCancelReplacedCallback(true, true,
+                true, false, 100L, 2, 4098, 0, 101L, 2, 4098, 0));
+    }
+
+    @Test
+    public void repeatedCancellationRequestsShareOneOutstandingOwnerTask() {
+        AtomicBoolean cancellationQueued = new AtomicBoolean();
+        Queue<Runnable> shell = new ArrayDeque<>();
+        Runnable request = () -> ShellSessionSlotPolicy.enqueueCancellation(
+                cancellationQueued, shell::add, () -> true, () -> { });
+
+        request.run();
+        request.run();
+        assertEquals(1, shell.size());
+    }
+
+    @Test
+    public void cancellationRechecksEligibilityOnTheOwner() {
+        AtomicBoolean cancellationQueued = new AtomicBoolean();
+        AtomicBoolean eligible = new AtomicBoolean(true);
+        AtomicBoolean cancelled = new AtomicBoolean();
+        Queue<Runnable> shell = new ArrayDeque<>();
+
+        ShellSessionSlotPolicy.enqueueCancellation(
+                cancellationQueued, shell::add, eligible::get,
+                () -> cancelled.set(true));
+        eligible.set(false);
+        shell.remove().run();
+
+        assertFalse(cancelled.get());
+        assertFalse(cancellationQueued.get());
+
+        eligible.set(true);
+        ShellSessionSlotPolicy.enqueueCancellation(
+                cancellationQueued, shell::add, eligible::get,
+                () -> cancelled.set(true));
+        shell.remove().run();
+
+        assertTrue(cancelled.get());
+        assertFalse(cancellationQueued.get());
+    }
+
+    @Test
     public void retiresUnreleasedSessionFromAnOlderPhysicalStream() {
         assertEquals(ShellSessionSlotPolicy.Action.RETIRE_ABANDONED,
                 decide(true, 29L, 30L, false, false, false,
@@ -164,5 +232,18 @@ public class ShellSessionSlotPolicyTest {
                 hasSession, sessionStreamId < nextStreamId,
                 completionConsumed, releaseQueued, awaitingStockCleanup,
                 shellStartInFlight, shellOwnerUncertain, sessionOwnerCurrent);
+    }
+
+    private static boolean shouldCancelReplacedCallback(
+            boolean olderStream, boolean callbackNavigation,
+            boolean hasSessionInput, boolean hasCurrentInput,
+            long sessionDownTime, int sessionDeviceId,
+            int sessionSource, int sessionDisplayId,
+            long currentDownTime, int currentDeviceId,
+            int currentSource, int currentDisplayId) {
+        return ShellSessionSlotPolicy.shouldCancelReplacedCallbackSession(
+                olderStream, callbackNavigation, hasSessionInput, hasCurrentInput,
+                sessionDownTime, sessionDeviceId, sessionSource, sessionDisplayId,
+                currentDownTime, currentDeviceId, currentSource, currentDisplayId);
     }
 }

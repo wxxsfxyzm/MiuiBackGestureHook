@@ -3675,6 +3675,16 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
 
         protected void enqueueAbandonedShellSessionRecovery(ShellGestureSession session) {
             try {
+                if (shouldCancelReplacedAbandonedCallbackSession(session)) {
+                    long previousDownTime = session.inputIdentity.get().downTime;
+                    long currentDownTime = acceptedInputIdentity.downTime;
+                    ShellSessionSlotPolicy.enqueueCancellation(
+                            session.recoveryQueued, session.executor,
+                            () -> canRecoverAbandonedShellSession(session),
+                            () -> cancelReplacedAbandonedCallbackSessionOnOwner(
+                                    session, previousDownTime, currentDownTime));
+                    return;
+                }
                 ShellSessionSlotPolicy.enqueueRecovery(session.recoveryQueued, session.executor,
                         () -> canRecoverAbandonedShellSession(session),
                         () -> checkAbandonedShellSessionReadinessOnOwner(session),
@@ -3689,6 +3699,49 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
                 moduleLog(Log.WARN, TAG, "Could not queue abandoned Shell session recovery"
                         + ", shellSessionId=" + session.id, failure);
             }
+        }
+
+        protected boolean shouldCancelReplacedAbandonedCallbackSession(
+                ShellGestureSession session) {
+            if (session == null
+                    || !(session.navigation instanceof BackNavigationInfo)
+                    || ((BackNavigationInfo) session.navigation).getType() != TYPE_CALLBACK) {
+                return false;
+            }
+            MiuiHomeAcceptedInputToken sessionInput = session.inputIdentity.get();
+            MiuiHomeAcceptedInputToken currentInput = acceptedInputIdentity;
+            return sessionInput != null
+                    && currentInput != null
+                    && isCurrentAcceptedInputIdentity(
+                    currentInput, activeEdge, session.controller, session.inputEpoch)
+                    && ShellSessionSlotPolicy.shouldCancelReplacedCallbackSession(
+                    session.gestureStreamId < activeGestureStreamId,
+                    true,
+                    true,
+                    true,
+                    sessionInput.downTime, sessionInput.deviceId,
+                    sessionInput.source, sessionInput.displayId,
+                    currentInput.downTime, currentInput.deviceId,
+                    currentInput.source, currentInput.displayId);
+        }
+
+        protected void cancelReplacedAbandonedCallbackSessionOnOwner(
+                ShellGestureSession session, long previousDownTime,
+                long currentDownTime) {
+            synchronized (backInputLifecycleLock) {
+                if (!canRecoverAbandonedShellSession(session)
+                        || !claimShellRelease(session)) {
+                    return;
+                }
+            }
+            moduleLog(Log.WARN, TAG,
+                    "Cancelling abandoned Shell callback after a newer physical stream"
+                            + ", shellSessionId=" + session.id
+                            + ", previousDownTime="
+                            + previousDownTime
+                            + ", currentDownTime="
+                            + currentDownTime);
+            cancelFailedShellRelease(session, session.tracker);
         }
 
         protected boolean publishShellGestureSession(
