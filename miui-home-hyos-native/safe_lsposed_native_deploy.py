@@ -21,6 +21,9 @@ from typing import Iterable, Sequence
 
 
 PACKAGE_NAME = "dev.codex.miuibackgesturehook"
+MIUI_HOME = "com.miui.home"
+POCO_HOME = "com.mi.android.globallauncher"
+NATIVE_LAUNCHER_LIST = "META-INF/miui-back-gesture-hook/native-launchers.list"
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent
 EVIDENCE_ROOT = SCRIPT_DIR / "out" / "lsposed-device-tests"
@@ -59,6 +62,17 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def read_native_launchers(apk: Path) -> set[str]:
+    with zipfile.ZipFile(apk) as archive:
+        try:
+            packages = set(archive.read(NATIVE_LAUNCHER_LIST).decode("utf-8").splitlines())
+        except KeyError:
+            return {MIUI_HOME}
+    if MIUI_HOME not in packages or packages - {MIUI_HOME, POCO_HOME}:
+        raise RuntimeError(f"Invalid native Launcher declarations in {apk}.")
+    return packages
 
 
 def decode_local_property(value: str) -> str:
@@ -206,14 +220,35 @@ done
         pids = [int(line) for line in result.lines if re.fullmatch(r"\d+", line)]
         return pids[0] if result.exit_code == 0 and len(pids) == 1 else None
 
-    def get_launcher_processes(self) -> list[LauncherProcess]:
+    def resolve_launcher_package(self) -> str:
+        # SystemUI and system_server resolve this from their system-user contexts.
+        home = self.invoke_adb([
+            "shell", "cmd", "package", "resolve-activity", "--components", "--user", "0",
+            "--query-flags", "0x00010000",  # PackageManager.MATCH_DEFAULT_ONLY
+            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.HOME",
+        ])
+        enabled = self.invoke_adb([
+            "shell", "cmd", "package", "list", "packages", "-e", "--user", "0",
+        ])
+        component = re.fullmatch(r"([\w.]+)/[\w.$]+", "\n".join(home.lines).strip())
+        if component is None and home.lines != ("No activity found",):
+            raise RuntimeError("Could not resolve the system user's HOME component.")
+        home_package = component[1] if component else None
+        enabled_packages = set(enabled.lines)
+        if home_package == POCO_HOME and f"package:{POCO_HOME}" in enabled_packages:
+            return POCO_HOME
+        if f"package:{MIUI_HOME}" in enabled_packages:
+            return MIUI_HOME
+        if f"package:{POCO_HOME}" in enabled_packages:
+            return POCO_HOME
+        raise RuntimeError("No enabled MiuiHome or POCO Launcher is available.")
+
+    def get_launcher_processes(self, launcher_package: str) -> list[LauncherProcess]:
+        if launcher_package not in {MIUI_HOME, POCO_HOME}:
+            raise ValueError(f"Unexpected Launcher package: {launcher_package}")
         result = self.invoke_root(
-            r'''
-pkg="$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | sed -n 's#/.*##p' | tail -n 1)"
-case "$pkg" in
-  com.miui.home|com.mi.android.globallauncher) ;;
-  *) pkg="com.miui.home" ;;
-esac
+            rf'''
+pkg={shlex.quote(launcher_package)}
 for pid in $(pidof "$pkg" 2>/dev/null); do
   [ -r "/proc/$pid/cmdline" ] || continue
   name="$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -n 1)"
@@ -221,8 +256,7 @@ for pid in $(pidof "$pkg" 2>/dev/null); do
   ppid="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status")"
   echo "$pid:$ppid"
 done
-''',
-            allow_failure=True,
+'''
         )
         processes: list[LauncherProcess] = []
         for line in result.lines:
@@ -427,8 +461,18 @@ echo "$size"
             )
         return result.text
 
+    def assert_launcher_still_active(
+        self, launcher_package: str, launcher: LauncherProcess, apk_identity: ApkIdentity,
+        rejected_inodes: Iterable[int] = (),
+    ) -> None:
+        if (self.get_exact_spawner_pid() != launcher.parent_pid
+                or self.get_launcher_processes(launcher_package) != [launcher]):
+            raise RuntimeError(f"{launcher_package} changed during runtime verification.")
+        self.assert_launcher_maps_current_apk(launcher.pid, apk_identity, rejected_inodes)
+
     def start_and_wait_launcher(
         self,
+        launcher_package: str,
         expected_parent: int,
         rejected_pids: Iterable[int],
         apk_identity: ApkIdentity,
@@ -450,7 +494,7 @@ echo "$size"
         rejected_pid_set = set(rejected_pids)
         last_mapping_failure = ""
         for _ in range(200):
-            launchers = self.get_launcher_processes()
+            launchers = self.get_launcher_processes(launcher_package)
             accepted = [
                 process
                 for process in launchers
@@ -472,11 +516,11 @@ echo "$size"
                     last_mapping_failure = str(error)
             time.sleep(0.1)
         raise RuntimeError(
-            "MiuiHome did not reach one clean mapped child under the replacement "
+            f"{launcher_package} did not reach one clean mapped child under the replacement "
             f"spawner. {last_mapping_failure}"
         )
 
-    def wait_native_ready_status(self, launcher_pid: int) -> str:
+    def wait_native_ready_status(self, launcher_pid: int, launcher_package: str) -> str:
         logs = self.invoke_adb(
             [
                 "shell",
@@ -529,6 +573,7 @@ echo "$size"
                         for line in status_log.splitlines()
                         if "Published module runtime status reply" in line
                         and "nativeResponse=true" in line
+                        and self.matches_native_status_launcher(line, launcher_package)
                     ]
                     native_status = lines[-1] if lines else ""
                     if native_status:
@@ -547,6 +592,12 @@ echo "$size"
             self.invoke_adb(
                 ["shell", "am", "force-stop", PACKAGE_NAME], allow_failure=True
             )
+
+    @staticmethod
+    def matches_native_status_launcher(line: str, launcher_package: str) -> bool:
+        match = re.search(r", launcherPackage=([\w.]+)(?:,|$)", line)
+        # Older MiuiHome-only builds did not include a package in their status log.
+        return match[1] == launcher_package if match else launcher_package == MIUI_HOME
 
     def assert_local_apk(self, path: Path) -> None:
         required = {
@@ -616,7 +667,10 @@ echo "$size"
             raise RuntimeError(f"Deployment APK does not exist: {output}")
         return output.resolve()
 
-    def write_evidence(self, phase: str, extra: str = "") -> Path:
+    def write_evidence(
+        self, phase: str, extra: str = "", launcher_package: str | None = None
+    ) -> Path:
+        launcher_package = launcher_package or self.resolve_launcher_package()
         stamp = time.strftime("%Y%m%d-%H%M%S")
         target = EVIDENCE_ROOT / f"{stamp}-{phase}"
         if target.exists():
@@ -626,6 +680,7 @@ echo "$size"
             f"serial={self.serial}",
             f"hyos_pid={self.get_exact_spawner_pid()}",
             f"systemui_pid={self.get_systemui_pid()}",
+            f"launcher_package={launcher_package}",
         ]
         path = self.get_installed_apk_path()
         status.append(f"apk_path={path or ''}")
@@ -642,7 +697,7 @@ echo "$size"
                 status.append(f"apk_identity_error={error}")
         status.extend(
             f"launcher_pid={process.pid},parent={process.parent_pid}"
-            for process in self.get_launcher_processes()
+            for process in self.get_launcher_processes(launcher_package)
         )
         if extra.strip():
             status.append(extra)
@@ -716,9 +771,13 @@ done
             )
         return result
 
-    def invoke_rollback(self, rollback_apk: Path, expected_hash: str) -> str:
+    def invoke_rollback(
+        self, rollback_apk: Path, expected_hash: str, launcher_package: str,
+        rollback_native_launchers: set[str],
+    ) -> str:
         if not rollback_apk.is_file():
             return "rollback_apk=unavailable"
+        tombstone_before = self.get_latest_tombstone()
         rollback_method = "platform"
         platform = self.invoke_adb(
             ["shell", "pm", "rollback-app", PACKAGE_NAME], allow_failure=True
@@ -754,24 +813,34 @@ done
             return f"rollback_install=hash-mismatch,actual={identity.sha256}"
         old_spawner = self.get_exact_spawner_pid()
         if old_spawner is None:
-            return "rollback_spawner=unavailable"
-        old_launchers = [process.pid for process in self.get_launcher_processes()]
+            return "rollback=apk-restored,activation=unverified,error=Exact spawner unavailable"
         try:
+            old_launchers = [
+                process.pid for process in self.get_launcher_processes(launcher_package)
+            ]
             new_spawner = self.stop_exact_spawner(old_spawner)
             launcher = self.start_and_wait_launcher(
-                new_spawner, old_launchers, identity
+                launcher_package, new_spawner, old_launchers, identity
             )
-            self.wait_native_ready_status(launcher.pid)
+            native_status = "not-declared-by-restored-apk"
+            if launcher_package in rollback_native_launchers:
+                self.wait_native_ready_status(launcher.pid, launcher_package)
+                native_status = "ready"
+            if self.get_latest_tombstone() != tombstone_before:
+                raise RuntimeError("A new tombstone appeared during rollback activation.")
+            self.assert_launcher_still_active(launcher_package, launcher, identity)
             return (
                 f"rollback=restored,method={rollback_method},hyos_pid={new_spawner},"
-                f"launcher_pid={launcher.pid}"
+                f"launcher_pid={launcher.pid},native_status={native_status}"
             )
         except RuntimeError as error:
-            return f"rollback_activation=failed,error={error}"
+            return f"rollback=apk-restored,activation=unverified,error={error}"
 
     def show_status(self) -> None:
         self.assert_no_foreign_native_owner()
+        launcher_package = self.resolve_launcher_package()
         self.emit("foreign_native_owner=absent")
+        self.emit(f"launcher_package={launcher_package}")
         self.emit(f"hyos_pid={self.get_exact_spawner_pid()}")
         self.emit(f"systemui_pid={self.get_systemui_pid()}")
         path = self.get_installed_apk_path()
@@ -780,15 +849,16 @@ done
             identity = self.get_remote_apk_identity(path)
             self.emit(f"apk_sha256={identity.sha256}")
             self.emit(f"apk_device_inode_size={identity.device_inode_size}")
-        for launcher in self.get_launcher_processes():
+        for launcher in self.get_launcher_processes(launcher_package):
             self.emit(f"launcher_pid={launcher.pid},parent={launcher.parent_pid}")
 
     def verify(self) -> None:
         self.assert_no_foreign_native_owner()
+        launcher_package = self.resolve_launcher_package()
         spawner = self.get_exact_spawner_pid()
         if spawner is None:
             raise RuntimeError("Exact root hyos_spawner is unavailable.")
-        launchers = self.get_launcher_processes()
+        launchers = self.get_launcher_processes(launcher_package)
         matching = [process for process in launchers if process.parent_pid == spawner]
         if len(matching) != 1 or len(launchers) != 1:
             raise RuntimeError(
@@ -798,11 +868,14 @@ done
         if not path:
             raise RuntimeError("The module APK is not installed.")
         identity = self.get_remote_apk_identity(path)
-        self.assert_launcher_maps_current_apk(matching[0].pid, identity)
-        self.emit(self.wait_native_ready_status(matching[0].pid))
+        launcher = matching[0]
+        self.assert_launcher_maps_current_apk(launcher.pid, identity)
+        native_status = self.wait_native_ready_status(launcher.pid, launcher_package)
+        self.assert_launcher_still_active(launcher_package, launcher, identity)
+        self.emit(native_status)
         self.emit(f"apk_sha256={identity.sha256}")
         self.emit(f"hyos_pid={spawner}")
-        self.emit(f"launcher_pid={matching[0].pid}")
+        self.emit(f"launcher_pid={launcher.pid}")
 
     def deploy(
         self,
@@ -815,6 +888,9 @@ done
         self.assert_no_foreign_native_owner()
         deployment_apk = self.resolve_deployment_apk(apk, variant, skip_build)
         self.assert_local_apk(deployment_apk)
+        launcher_package = self.resolve_launcher_package()
+        if launcher_package not in read_native_launchers(deployment_apk):
+            raise RuntimeError(f"The deployment APK does not declare native support for {launcher_package}.")
         local_hash = sha256_file(deployment_apk)
         systemui_before = self.get_systemui_pid()
         if systemui_before is None:
@@ -822,7 +898,7 @@ done
         spawner_before = self.get_exact_spawner_pid()
         if spawner_before is None:
             raise RuntimeError("Exact root hyos_spawner is unavailable.")
-        launchers_before = [process.pid for process in self.get_launcher_processes()]
+        launchers_before = [process.pid for process in self.get_launcher_processes(launcher_package)]
         tombstone_before = self.get_latest_tombstone()
         log_before = self.get_lsposed_log_snapshot()
         if not log_before.path:
@@ -839,6 +915,7 @@ done
             f"miui-back-gesture-hook-rollback-{uuid.uuid4().hex}.apk"
         )
         rollback_hash = ""
+        rollback_native_launchers: set[str] = set()
         mutation_started = False
         try:
             if skip_rollback_backup:
@@ -850,6 +927,7 @@ done
                     raise RuntimeError(
                         "Pulled rollback APK hash does not match the installed package."
                     )
+                rollback_native_launchers = read_native_launchers(rollback_apk)
 
             self.install_apk(deployment_apk, enable_rollback=True)
             mutation_started = True
@@ -879,18 +957,22 @@ done
                 )
             spawner_after = self.stop_exact_spawner(spawner_before)
             launcher_after = self.start_and_wait_launcher(
+                launcher_package,
                 spawner_after,
                 launchers_before,
                 installed,
                 [installed_before.inode],
             )
-            self.wait_native_ready_status(launcher_after.pid)
+            self.wait_native_ready_status(launcher_after.pid, launcher_package)
             time.sleep(1.5)
             tombstone_after = self.get_latest_tombstone()
             if tombstone_after != tombstone_before:
                 raise RuntimeError(
                     f"A new tombstone appeared during activation: {tombstone_after}"
                 )
+            self.assert_launcher_still_active(
+                launcher_package, launcher_after, installed, [installed_before.inode]
+            )
             self.emit(f"apk_sha256={local_hash}")
             self.emit(f"apk_path={installed_path}")
             self.emit(f"hyos_old_pid={spawner_before}")
@@ -900,18 +982,20 @@ done
             self.emit("api102_hot_reload=verified")
             self.emit("native_generation=current-apk")
             evidence = self.write_evidence(
-                "lsposed-native-activated", f"apk_sha256={local_hash}"
+                "lsposed-native-activated", f"apk_sha256={local_hash}", launcher_package
             )
             self.emit(f"evidence={evidence}")
         except Exception as error:
             failure = str(error)
             rollback = (
-                self.invoke_rollback(rollback_apk, rollback_hash)
+                self.invoke_rollback(
+                    rollback_apk, rollback_hash, launcher_package, rollback_native_launchers
+                )
                 if mutation_started and rollback_hash
                 else "rollback=not-attempted"
             )
             evidence = self.write_evidence(
-                "lsposed-native-failure", f"failure={failure}\n{rollback}"
+                "lsposed-native-failure", f"failure={failure}\n{rollback}", launcher_package
             )
             raise RuntimeError(f"{failure}\n{rollback}\n evidence={evidence}") from error
         finally:

@@ -100,7 +100,7 @@ public abstract class SystemUiBarFollowRuntime extends SystemUiInputRuntime {
     private final RecentsBarFollowController recentsBars = new RecentsBarFollowController(
             () -> {
                 android.app.Application app = android.app.ActivityThread.currentApplication();
-                return app == null ? null : miuiHomePackage(app);
+                return app == null ? null : resolveMiuiHomePackage(app);
             },
             (message, failure) -> {
                 if (failure == null) moduleLog(Log.INFO, TAG, "RecentsBarFollow: " + message);
@@ -1764,7 +1764,8 @@ public abstract class SystemUiBarFollowRuntime extends SystemUiInputRuntime {
         try {
             android.app.Application app = android.app.ActivityThread.currentApplication();
             if (app == null) return false;
-            String selected = miuiHomePackage(app);
+            String selected = resolveMiuiHomePackage(app);
+            if (selected == null) return false;
             String[] packages = app.getPackageManager().getPackagesForUid(uid);
             return packages != null && java.util.Arrays.asList(packages).contains(selected);
         } catch (Throwable ignored) { }

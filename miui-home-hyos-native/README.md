@@ -70,6 +70,14 @@ authenticated module -> SystemUI -> native status challenge; the dynamic
 profile, business/bridge hooks, drawer/overview hooks, and SystemUI monitor must
 all report ready, with no new tombstone.
 
+Deployment selects one enabled Launcher from the system user's HOME and package
+state, then uses that package for activation and rollback. The APK's
+`META-INF/miui-back-gesture-hook/native-launchers.list` records which launchers
+provide native readiness. Older APKs without this declaration are treated as
+MiuiHome-only. When rolling back to one on a POCO device, the script still
+verifies the restored APK and clean Launcher child, and reports that the
+restored version has no declared POCO native readiness.
+
 The script never extracts or pushes the native `.so`, never installs anything
 under `/system/bin`, never writes Android system properties, and never performs
 a whole-device reboot. A retired standalone owner mapping is treated as a hard

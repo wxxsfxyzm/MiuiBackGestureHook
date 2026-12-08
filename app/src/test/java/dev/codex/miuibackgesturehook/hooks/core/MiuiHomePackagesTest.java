@@ -4,6 +4,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class MiuiHomePackagesTest {
@@ -28,9 +29,14 @@ public class MiuiHomePackagesTest {
         assertEquals(MiuiHomePackages.MIUI,
                 MiuiHomePackages.selectPackage("third.party.launcher", true, true));
         assertEquals(MiuiHomePackages.MIUI,
-                MiuiHomePackages.selectPackage(null, false, false));
-        assertEquals(MiuiHomePackages.MIUI,
                 MiuiHomePackages.selectPackage(MiuiHomePackages.POCO, true, false));
+    }
+
+    @Test
+    public void unreadableOrUnavailableOwnersGrantNoTrust() {
+        String selected = MiuiHomePackages.selectPackage(null, false, false);
+        assertNull(selected);
+        assertFalse(trusted(selected, MiuiHomePackages.MIUI, new String[]{MiuiHomePackages.MIUI}));
     }
 
     @Test

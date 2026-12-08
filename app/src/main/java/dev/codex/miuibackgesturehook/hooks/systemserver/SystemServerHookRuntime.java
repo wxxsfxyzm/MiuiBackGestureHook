@@ -733,7 +733,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
         }
         long identity = Binder.clearCallingIdentity();
         try {
-            return miuiHomePackage(context);
+            return resolveMiuiHomePackage(context);
         } finally {
             Binder.restoreCallingIdentity(identity);
         }

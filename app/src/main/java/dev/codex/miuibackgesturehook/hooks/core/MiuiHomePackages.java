@@ -42,7 +42,7 @@ public final class MiuiHomePackages {
         if (miuiEnabled) {
             return MIUI;
         }
-        return pocoEnabled ? POCO : MIUI;
+        return pocoEnabled ? POCO : null;
     }
 
     public static String resolve(Context context) {
