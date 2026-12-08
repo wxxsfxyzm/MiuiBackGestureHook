@@ -83,7 +83,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -101,6 +100,7 @@ import androidx.core.graphics.drawable.toBitmap
 import dev.codex.miuibackgesturehook.ModuleApplication
 import dev.codex.miuibackgesturehook.PredictiveBackPreferences
 import dev.codex.miuibackgesturehook.R
+import dev.codex.miuibackgesturehook.util.miuixTopBarScroll
 import dev.codex.miuibackgesturehook.util.rememberMiuixBlurBackdrop
 import io.github.libxposed.service.XposedService
 import kotlinx.coroutines.Dispatchers
@@ -156,7 +156,6 @@ import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -663,6 +662,7 @@ private fun PredictiveBackAppListScreen(
                     backdrop = topBarBackdrop,
                     isContentScrolled = isContentScrolled,
                     progressiveBlur = true,
+                    bandOverhang = 0.dp,
                     style = glassStyle,
                     scrollBehavior = scrollBehavior,
                     title = stringResource(R.string.predictive_back_apps_title),
@@ -803,7 +803,6 @@ private fun PredictiveBackAppListScreen(
                         }
                     },
                     modifier = Modifier.fillMaxSize(),
-                    topAppBarScrollBehavior = scrollBehavior,
                     contentPadding = paddingValues,
                     refreshTexts = listOf(
                         stringResource(R.string.pull_to_refresh_hint1),
@@ -818,8 +817,7 @@ private fun PredictiveBackAppListScreen(
                             .consumeWindowInsets(paddingValues)
                             .layerBackdrop(topBarBackdrop)
                             .scrollEndHaptic()
-                            .overScrollVertical()
-                            .nestedScroll(scrollBehavior.nestedScrollConnection),
+                            .miuixTopBarScroll(scrollBehavior),
                         state = lazyListState,
                         contentPadding = PaddingValues(
                             start = horizontalSafeInsets.calculateStartPadding(layoutDirection),

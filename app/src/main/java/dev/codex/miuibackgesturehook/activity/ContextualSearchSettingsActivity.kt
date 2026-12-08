@@ -32,7 +32,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.LayoutDirection
@@ -41,6 +40,7 @@ import dev.codex.miuibackgesturehook.ModuleApplication
 import dev.codex.miuibackgesturehook.PredictiveBackPreferences
 import dev.codex.miuibackgesturehook.R
 import dev.codex.miuibackgesturehook.util.MiuixProgressiveAppBarSurface
+import dev.codex.miuibackgesturehook.util.miuixTopBarScroll
 import dev.codex.miuibackgesturehook.util.rememberMiuixBlurBackdrop
 import io.github.libxposed.service.XposedService
 import java.util.concurrent.atomic.AtomicLong
@@ -68,7 +68,6 @@ import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
-import top.yukonga.miuix.kmp.utils.overScrollVertical
 import top.yukonga.miuix.kmp.utils.scrollEndHaptic
 
 class ContextualSearchSettingsActivity :
@@ -476,8 +475,7 @@ private fun ContextualSearchSettingsScreen(
                     .fillMaxSize()
                     .consumeWindowInsets(paddingValues)
                     .scrollEndHaptic()
-                    .overScrollVertical()
-                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                    .miuixTopBarScroll(scrollBehavior),
                 state = lazyListState,
                 contentPadding = PaddingValues(
                     start = horizontalSafeInsets.calculateLeftPadding(LocalLayoutDirection.current),
