@@ -8004,7 +8004,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         try {
             String[] packages = context.getPackageManager().getPackagesForUid(uid);
             return MiuiHomePackages.isTrustedSender(
-                    miuiHomePackage(context), senderPackage, packages, Build.VERSION.SDK_INT);
+                    miuiHomePackage(context), senderPackage, packages);
         } catch (Throwable throwable) {
             moduleLog(Log.WARN, TAG, "Failed to validate launcher-state sender uid=" + uid,
                     throwable);
