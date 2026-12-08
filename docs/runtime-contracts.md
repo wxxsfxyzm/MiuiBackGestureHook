@@ -15,7 +15,7 @@ framework contracts; checked-in reference snippets are not automatically the exa
 | --- | --- | --- |
 | SystemUI | Gesture admission, BackPanel, Shell integration and CTS platform caller | Same side-gesture ownership; no Android 16 CTS handle receiver |
 | MiuiHome | Java launcher hooks and standard Shell runner | APK native entry via HYOS; no launcher Java hooks |
-| POCO Launcher | Selected-package Java compatibility | No Java hooks or native support |
+| POCO Launcher | Selected-package Java compatibility | APK native entry via HYOS; no launcher Java hooks |
 | system_server | Existing compatibility and selected-Activity opt-in | Same narrowly scoped responsibilities |
 | Google App | Optional Live Translate and Lensient/Ask Screen | Preserve supported feature/version gates; do not broaden them |
 
@@ -174,7 +174,7 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - Authenticated preference publication applies to the next gesture without replacing native
   hooks. CTS feature-query overrides cover only `android.software.contextualsearch` and
   `com.google.android.feature.CONTEXTUAL_SEARCH`; errors and unknown queries stay original.
-- Platform caller identity is SystemUI on Android 16 and MiuiHome on Android 17+. The Google
+- Platform caller identity is SystemUI on Android 16 and the selected native launcher on Android 17+. The Google
   provider callback has separate exact-package authentication. Preserve Google's capture,
   context, consent, upload, translation and submission flows.
 - Live Translate and Lensient/Ask Screen remain independently gated and default off. Live

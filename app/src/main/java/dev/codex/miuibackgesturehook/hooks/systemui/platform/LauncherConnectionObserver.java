@@ -6,6 +6,8 @@ import android.os.IBinder;
 import android.os.IInterface;
 import android.os.Looper;
 
+import dev.codex.miuibackgesturehook.hooks.core.MiuiHomePackages;
+
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -27,8 +29,9 @@ public final class LauncherConnectionObserver implements AutoCloseable {
     private final BiConsumer<String, Throwable> log;
     private volatile boolean closed;
 
-    public LauncherConnectionObserver(Object service, LongSupplier generation, Sink sink,
-            BiConsumer<String, Throwable> log) throws ReflectiveOperationException {
+    public LauncherConnectionObserver(Object service, String expectedPackage,
+            LongSupplier generation, Sink sink, BiConsumer<String, Throwable> log)
+            throws ReflectiveOperationException {
         this.service = service;
         this.log = log;
         Class<?> ownerClass = service.getClass();
@@ -38,7 +41,8 @@ public final class LauncherConnectionObserver implements AutoCloseable {
         if (owner == null || Looper.myLooper() != owner.getLooper())
             throw new IllegalStateException("Launcher connection requires its owner Looper");
         ComponentName component = (ComponentName) field(ownerClass, "mRecentsComponentName").get(service);
-        if (component == null || !"com.miui.home".equals(component.getPackageName()))
+        if (component == null || !MiuiHomePackages.isKnownPackage(expectedPackage)
+                || !expectedPackage.equals(component.getPackageName()))
             throw new IllegalStateException("Launcher connection belongs to another package");
         proxyField = field(ownerClass, "mLauncherProxy");
         Class<?> type = Class.forName(ownerClass.getName() + "$LauncherProxyListener",

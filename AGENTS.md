@@ -32,16 +32,17 @@ This LSPosed API-102 module restores Xiaomi/MIUI back gestures and optional syst
 
 ## Platform and authentication
 
-- Android 16 may use launcher Java hooks. Android 17+ must keep MiuiHome in static scope for
-  the APK native entry, register no launcher-process Java hooks, and remove inherited Java
-  handles during hot reload. The native entry is exclusive to `com.miui.home`.
-- POCO Java support is Android 16 only. Bind sender checks, resources and explicit targets
-  to one selected launcher package per process generation; never trust both interchangeably.
+- Android 16 may use launcher Java hooks. Android 17+ must keep `com.miui.home` and
+  `com.mi.android.globallauncher` in static scope for the APK native entry, register no
+  launcher-process Java hooks, and remove inherited Java handles during hot reload.
+- Bind sender checks, resources, launcher-connection checks and explicit targets to one
+  selected launcher package per process generation; never trust both interchangeably.
 - Authenticate explicit cross-process broadcasts by exact shared caller package and sending-UID
   ownership; bind state to its current owner/generation and commands to their immutable session.
   Missing, malformed, stale or ambiguous state grants no capability; do not trust arbitrary UIDs.
-- Contextual-search platform calls belong to SystemUI on Android 16 and MiuiHome on Android
-  17+. Authenticate the Google provider callback independently against its exact package.
+- Contextual-search platform calls belong to SystemUI on Android 16 and the selected native
+  launcher (`com.miui.home` or `com.mi.android.globallauncher`) on Android 17+. Authenticate
+  the Google provider callback independently against its exact package.
 - Use the declared SDK/NDK toolchain and configured analysis tools. Prefer DexSQL for APK/DEX
   work; use only configured MCP servers for JADX/Ghidra, respecting global readiness rules.
   Do not enable disabled JADX without user direction or invoke local JADX/Ghidra as a fallback.

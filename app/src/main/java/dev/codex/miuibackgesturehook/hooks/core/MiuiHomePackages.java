@@ -5,7 +5,6 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
-import android.os.Build;
 
 import java.util.Arrays;
 
@@ -23,40 +22,30 @@ public final class MiuiHomePackages {
         return MIUI.equals(packageName) || POCO.equals(packageName);
     }
 
-    public static boolean isSupportedPackage(String packageName, int sdk) {
-        return MIUI.equals(packageName) || (sdk == Build.VERSION_CODES.BAKLAVA && POCO.equals(packageName));
-    }
-
     public static boolean isLauncherProcess(String processName) {
         return isKnownPackage(processName) || (processName != null
                 && (processName.startsWith(MIUI + ":") || processName.startsWith(POCO + ":")));
     }
 
     public static boolean isTrustedSender(String expectedPackage, String senderPackage,
-                                          String[] uidPackages, int sdk) {
-        return isSupportedPackage(expectedPackage, sdk)
+                                          String[] uidPackages) {
+        return isKnownPackage(expectedPackage)
                 && expectedPackage.equals(senderPackage)
                 && uidPackages != null && Arrays.asList(uidPackages).contains(senderPackage);
     }
 
-    static String selectPackage(int sdk, String homePackage, boolean miuiEnabled,
+    static String selectPackage(String homePackage, boolean miuiEnabled,
                                 boolean pocoEnabled) {
-        if (sdk != Build.VERSION_CODES.BAKLAVA) {
-            return MIUI;
-        }
         if (POCO.equals(homePackage) && pocoEnabled) {
             return POCO;
         }
         if (miuiEnabled) {
             return MIUI;
         }
-        return pocoEnabled ? POCO : MIUI;
+        return pocoEnabled ? POCO : null;
     }
 
     public static String resolve(Context context) {
-        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.BAKLAVA) {
-            return MIUI;
-        }
         String ownPackage = context.getPackageName();
         if (isKnownPackage(ownPackage)) {
             return ownPackage;
@@ -67,8 +56,7 @@ public final class MiuiHomePackages {
                 PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY));
         String homePackage = home == null || home.activityInfo == null
                 ? null : home.activityInfo.packageName;
-        return selectPackage(Build.VERSION.SDK_INT, homePackage,
-                isEnabled(pm, MIUI), isEnabled(pm, POCO));
+        return selectPackage(homePackage, isEnabled(pm, MIUI), isEnabled(pm, POCO));
     }
 
     private static boolean isEnabled(PackageManager pm, String packageName) {

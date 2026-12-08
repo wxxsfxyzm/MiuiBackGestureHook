@@ -1704,7 +1704,7 @@ public abstract class MiuiHomeHookRuntime extends MiuiHomeReturnHomeRuntime {
                     || !(boundsObject instanceof Rect)
                     || ((Rect) boundsObject).isEmpty()
                     || component == null
-                    || MiuiHomePackages.isSupportedPackage(component.getPackageName(), Build.VERSION.SDK_INT)
+                    || MiuiHomePackages.isKnownPackage(component.getPackageName())
                     || PERMISSION_GRANT_ACTIVITY.equals(component)) {
                 return null;
             }

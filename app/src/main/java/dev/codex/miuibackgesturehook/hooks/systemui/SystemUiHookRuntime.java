@@ -7920,6 +7920,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             context.getApplicationContext().sendBroadcast(reply, null, options);
             moduleLog(Log.INFO, TAG, "Published module runtime status reply"
                     + ", nonce=" + nonce + ", nativeResponse=" + nativeResponse
+                    + ", launcherPackage=" + (nativeResponse ? resolveMiuiHomePackage(context) : "")
                     + ", systemUiReady=" + systemUiReady
                     + ", statusReady=" + statusReady
                     + ", profileResolved=" + profileResolved
@@ -7997,14 +7998,17 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
 
     protected boolean isTrustedMiuiHomeBroadcastSender(Context context, int uid,
                                                        String senderPackage) {
-        if (context == null || uid == Process.INVALID_UID
-                || !miuiHomePackage(context).equals(senderPackage)) {
+        if (context == null || uid == Process.INVALID_UID) {
+            return false;
+        }
+        String expectedPackage = resolveMiuiHomePackage(context);
+        if (expectedPackage == null || !expectedPackage.equals(senderPackage)) {
             return false;
         }
         try {
             String[] packages = context.getPackageManager().getPackagesForUid(uid);
             return MiuiHomePackages.isTrustedSender(
-                    miuiHomePackage(context), senderPackage, packages, Build.VERSION.SDK_INT);
+                    expectedPackage, senderPackage, packages);
         } catch (Throwable throwable) {
             moduleLog(Log.WARN, TAG, "Failed to validate launcher-state sender uid=" + uid,
                     throwable);
@@ -8135,7 +8139,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 Context context = ((Context) readField(edgeHandler, "mContext")).getApplicationContext();
                 if (launcherConnection != null) launcherConnection.close();
                 launcherConnection = new LauncherConnectionObserver(service,
-                        () -> systemUiInputArbiterGeneration, (source, receipt) -> {
+                        resolveMiuiHomePackage(context), () -> systemUiInputArbiterGeneration,
+                        (source, receipt) -> {
                     // Native onServiceConnected must finish before notifying its newly
                     // initialized Launcher. A retained monitor does not reattach when
                     // only Launcher restarts, so its normal advertisement never reruns.

@@ -589,6 +589,11 @@ public abstract class HookRuntimeCore extends XposedModule {
     private volatile String resolvedMiuiHomePackage;
 
     protected String miuiHomePackage(Context context) {
+        String packageName = resolveMiuiHomePackage(context);
+        return packageName == null ? MIUI_HOME : packageName;
+    }
+
+    protected String resolveMiuiHomePackage(Context context) {
         String packageName = resolvedMiuiHomePackage;
         if (packageName == null) {
             synchronized (this) {
@@ -599,7 +604,7 @@ public abstract class HookRuntimeCore extends XposedModule {
                         resolvedMiuiHomePackage = packageName;
                     } catch (Throwable throwable) {
                         moduleLog(Log.WARN, TAG, "Could not resolve launcher package", throwable);
-                        return MIUI_HOME;
+                        return null;
                     }
                 }
             }
