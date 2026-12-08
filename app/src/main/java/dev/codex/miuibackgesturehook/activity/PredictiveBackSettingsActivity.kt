@@ -89,9 +89,10 @@ import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.Close
+import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -934,7 +935,7 @@ private fun PredictiveBackSettingsScreen(
                 navigationIcon = {
                     GlassIconButton(onClick = onClose) {
                         Icon(
-                            imageVector = MiuixIcons.Glass.Close,
+                            painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
                             modifier = Modifier.size(24.dp),
                             tint = MiuixTheme.colorScheme.onSurface,
                             contentDescription = stringResource(R.string.back),

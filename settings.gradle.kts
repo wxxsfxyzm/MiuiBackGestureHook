@@ -32,8 +32,8 @@ providers.gradleProperty("miuixSourceDir").orNull?.let { sourceDir ->
     includeBuild(sourceDir) {
         dependencySubstitution {
             listOf(
-                "core", "ui", "shader", "squircle", "blur", "glass", "glass-icons",
-                "preference", "icons",
+                "core", "ui", "material", "squircle", "blur", "glass", "icons-symbol",
+                "preference",
             ).forEach { component ->
                 substitute(module("top.yukonga.miuix.kmp:miuix-$component-android"))
                     .using(project(":miuix-$component"))

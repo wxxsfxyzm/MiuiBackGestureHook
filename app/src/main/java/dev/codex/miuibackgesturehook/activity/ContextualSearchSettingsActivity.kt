@@ -62,8 +62,9 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassIconButton
 import top.yukonga.miuix.kmp.glass.GlassTopAppBar
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.glass.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -450,7 +451,7 @@ private fun ContextualSearchSettingsScreen(
                             backdrop = renderedBackdrop,
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Glass.ChevronBackward,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronBackward),
                                 modifier = Modifier
                                     .size(24.dp)
                                     .graphicsLayer {

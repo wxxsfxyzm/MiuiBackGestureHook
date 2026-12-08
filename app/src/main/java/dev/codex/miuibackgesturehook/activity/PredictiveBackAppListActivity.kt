@@ -142,16 +142,17 @@ import top.yukonga.miuix.kmp.glass.glassPopupAnchorContent
 import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
 import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.ArrowUpDown
-import top.yukonga.miuix.kmp.icon.glass.ChevronBackward
-import top.yukonga.miuix.kmp.icon.glass.Close
-import top.yukonga.miuix.kmp.icon.glass.More
-import top.yukonga.miuix.kmp.icon.glass.Search
+import top.yukonga.miuix.kmp.icon.symbol.CallOutMenu
+import top.yukonga.miuix.kmp.icon.symbol.ChevronBackward
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.material.GlassDefaults
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.GlassStyle
 import top.yukonga.miuix.kmp.material.drawGlassShadow
 import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.darkColorScheme
 import top.yukonga.miuix.kmp.theme.lightColorScheme
@@ -668,7 +669,7 @@ private fun PredictiveBackAppListScreen(
                     navigationIcon = {
                         GlassIconButton(onClick = onClose) {
                             Icon(
-                                imageVector = MiuixIcons.Glass.ChevronBackward,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.ChevronBackward),
                                 modifier = Modifier.size(24.dp),
                                 tint = MiuixTheme.colorScheme.onSurface,
                                 contentDescription = stringResource(R.string.back),
@@ -685,7 +686,7 @@ private fun PredictiveBackAppListScreen(
                             ),
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Glass.More,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
                                 contentDescription = stringResource(R.string.more_options),
                                 modifier = Modifier
                                     .size(24.dp)
@@ -979,7 +980,7 @@ private fun PredictiveBackAppListScreen(
             anchor = moreMenuAnchor,
             anchorContent = {
                 Icon(
-                    imageVector = MiuixIcons.Glass.More,
+                    painter = rememberSymbolPainter(MiuixIcons.Symbol.More),
                     contentDescription = stringResource(R.string.more_options),
                     modifier = Modifier.size(24.dp),
                     tint = MiuixTheme.colorScheme.onSurface,
@@ -1145,7 +1146,7 @@ private fun GlassSearchBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = MiuixIcons.Glass.Search,
+                        painter = rememberSymbolPainter(MiuixIcons.Symbol.Search),
                         contentDescription = null,
                         modifier = Modifier.size(28.dp),
                         tint = mutedColor,
@@ -1166,7 +1167,7 @@ private fun GlassSearchBar(
                             modifier = Modifier.size(24.dp),
                         ) {
                             Icon(
-                                imageVector = MiuixIcons.Glass.Close,
+                                painter = rememberSymbolPainter(MiuixIcons.Symbol.Close1),
                                 contentDescription = stringResource(R.string.clear_search),
                                 modifier = Modifier.size(16.dp * (7f / 6f)),
                                 tint = mutedColor,
@@ -1212,7 +1213,7 @@ private fun GlassOrderSelector(
             )
             Image(
                 modifier = Modifier.size(10.dp, 16.dp),
-                imageVector = MiuixIcons.Basic.ArrowUpDown,
+                painter = rememberSymbolPainter(MiuixIcons.Symbol.CallOutMenu),
                 colorFilter = ColorFilter.tint(
                     MiuixTheme.colorScheme.onSurfaceVariantActions,
                 ),
