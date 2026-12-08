@@ -20,7 +20,7 @@ val localLspltAar = rootProject.file(
 
 // Check at execution time so configuration-only tasks (sync, clean, tasks) still work
 // without the sibling LSPlt checkout; every build still fails before compiling.
-val verifyLocalLsplt by tasks.registering {
+val verifyLocalLsplt = tasks.register("verifyLocalLsplt") {
     val aar = localLspltAar
     doLast {
         require(aar.isFile) {
