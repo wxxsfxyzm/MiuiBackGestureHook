@@ -117,15 +117,11 @@ com.google.android.googlequicksearchbox
 system
 ```
 
-Android 16 also supports POCO Launcher (`com.mi.android.globallauncher`), which
-retains MiuiHome's Java class namespace. Broadcast authentication and indicator
-resources are bound to the selected launcher package. POCO support does not extend
-to Android 17 or newer; its Java launcher hooks stay disabled there.
 
 The Google App scope is used only when Live Translate is enabled. On Android 17
-and newer, MiuiHome must remain in scope so LSPosed can load the native entry
-through its HYOS-spawner support. It registers no Java launcher hooks;
-launcher work is owned by the LSPosed native entry.
+and newer, `com.miui.home` and `com.mi.android.globallauncher` must remain in scope
+so LSPosed can load the native entry through its HYOS-spawner support. Neither
+registers Java launcher hooks; launcher work is owned by the LSPosed native entry.
 
 API 102 hot reload is enabled with `autoHotReload=true`. The settings screen can
 refresh the authenticated SystemUI/native runtime status and resolved launcher profile.

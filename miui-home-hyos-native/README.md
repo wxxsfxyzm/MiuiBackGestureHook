@@ -1,7 +1,7 @@
 # MiuiHome LSPosed native hook
 
-This directory contains the Android 17 MiuiHome native payload embedded in the
-LSPosed module APK. This branch has no standalone native-module package,
+This directory contains the Android 17 MiuiHome / POCO Launcher native payload
+embedded in the LSPosed module APK. This branch has no standalone native-module package,
 installer, controller, activation path, alternate exported module entry, or
 adapter for the retired standalone native API.
 
@@ -64,7 +64,7 @@ python miui-home-hyos-native/safe_lsposed_native_deploy.py --action deploy --ser
 
 It builds Debug by default, validates the complete APK, installs it through
 PackageManager with rollback enabled, proves the existing SystemUI API-102 hot
-reload, and then replaces only the exact root `hyos_spawner`. A clean MiuiHome
+reload, and then replaces only the exact root `hyos_spawner`. A clean launcher
 child must map the current APK inode. The script then runs the module's
 authenticated module -> SystemUI -> native status challenge; the dynamic
 profile, business/bridge hooks, drawer/overview hooks, and SystemUI monitor must
