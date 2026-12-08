@@ -557,7 +557,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             SystemServerPlatformImpl implementation = systemServerPlatformImpl;
             String callerPackage = implementation != null
                     && implementation.nativeLauncherOwnsContextualSearchLongPress()
-                    ? MIUI_HOME : SYSTEM_UI;
+                    ? "selectedLauncher" : SYSTEM_UI;
             moduleLog(Log.INFO, TAG,
                     "Installed contextual-search compatibility bridge"
                             + ", callerPackage=" + callerPackage
@@ -709,16 +709,34 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
 
     protected Object bridgeContextualSearchSystemUiCall(
             XposedInterface.Chain chain) throws Throwable {
+        if (!isContextualSearchLongPressEnabled()) {
+            return chain.proceed();
+        }
         SystemServerPlatformImpl implementation = systemServerPlatformImpl;
         if (implementation == null) {
             moduleLog(Log.WARN, TAG,
                     "Contextual-search caller policy unavailable; preserving platform call");
             return chain.proceed();
         }
-        String requiredPackage = implementation
-                .nativeLauncherOwnsContextualSearchLongPress()
-                ? MIUI_HOME : SYSTEM_UI;
+        String requiredPackage = resolveContextualSearchCallerPackage(implementation);
         return runContextualSearchBridge(chain, requiredPackage);
+    }
+
+    private String resolveContextualSearchCallerPackage(
+            SystemServerPlatformImpl implementation) {
+        if (!implementation.nativeLauncherOwnsContextualSearchLongPress()) {
+            return SYSTEM_UI;
+        }
+        Context context = resolveContextualSearchSystemContext();
+        if (context == null) {
+            return null;
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            return miuiHomePackage(context);
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
     }
 
     protected Object bridgeContextualSearchProviderCall(
@@ -744,7 +762,8 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
 
     private Object runContextualSearchBridge(
             XposedInterface.Chain chain, String requiredPackage) throws Throwable {
-        if (!isContextualSearchLongPressEnabled()
+        if (requiredPackage == null
+                || !isContextualSearchLongPressEnabled()
                 || !callingUidOwnsPackage(requiredPackage)) {
             return chain.proceed();
         }
@@ -791,36 +810,41 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
         return false;
     }
 
+    private Context resolveContextualSearchSystemContext() {
+        try {
+            Class<?> activityThreadClass = ActivityThread.class;
+            Object application = ActivityThread.currentApplication();
+            if (application instanceof Context) {
+                return (Context) application;
+            }
+            Object activityThread = activityThreadClass
+                    .getDeclaredMethod("currentActivityThread")
+                    .invoke(null);
+            if (activityThread != null) {
+                Method getSystemContext = activityThreadClass
+                        .getDeclaredMethod("getSystemContext");
+                getSystemContext.setAccessible(true);
+                Object systemContext = getSystemContext.invoke(activityThread);
+                if (systemContext instanceof Context) {
+                    return (Context) systemContext;
+                }
+            }
+        } catch (Throwable throwable) {
+            moduleLog(Log.WARN, TAG,
+                    "Could not resolve system Context for contextual search", throwable);
+        }
+        return null;
+    }
+
     private PackageManager resolveContextualSearchPackageManager() {
         PackageManager cached = contextualSearchPackageManager;
         if (cached != null) {
             return cached;
         }
-        try {
-            Class<?> activityThreadClass = ActivityThread.class;
-            Object application = ActivityThread.currentApplication();
-            Context context = application instanceof Context ? (Context) application : null;
-            if (context == null) {
-                Object activityThread = activityThreadClass
-                        .getDeclaredMethod("currentActivityThread")
-                        .invoke(null);
-                if (activityThread != null) {
-                    Method getSystemContext = activityThreadClass
-                            .getDeclaredMethod("getSystemContext");
-                    getSystemContext.setAccessible(true);
-                    Object systemContext = getSystemContext.invoke(activityThread);
-                    if (systemContext instanceof Context) {
-                        context = (Context) systemContext;
-                    }
-                }
-            }
-            if (context != null) {
-                cached = context.getPackageManager();
-                contextualSearchPackageManager = cached;
-            }
-        } catch (Throwable throwable) {
-            moduleLog(Log.WARN, TAG,
-                    "Could not resolve system PackageManager for contextual search", throwable);
+        Context context = resolveContextualSearchSystemContext();
+        if (context != null) {
+            cached = context.getPackageManager();
+            contextualSearchPackageManager = cached;
         }
         return cached;
     }

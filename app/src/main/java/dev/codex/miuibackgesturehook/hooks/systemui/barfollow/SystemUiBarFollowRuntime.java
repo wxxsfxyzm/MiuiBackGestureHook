@@ -98,6 +98,10 @@ public abstract class SystemUiBarFollowRuntime extends SystemUiInputRuntime {
     private boolean recentsOpenHooksActive;
     private volatile boolean nativeBarWindowActive;
     private final RecentsBarFollowController recentsBars = new RecentsBarFollowController(
+            () -> {
+                android.app.Application app = android.app.ActivityThread.currentApplication();
+                return app == null ? null : miuiHomePackage(app);
+            },
             (message, failure) -> {
                 if (failure == null) moduleLog(Log.INFO, TAG, "RecentsBarFollow: " + message);
                 else moduleLog(Log.WARN, TAG, "RecentsBarFollow: " + message, failure);
@@ -1754,17 +1758,15 @@ public abstract class SystemUiBarFollowRuntime extends SystemUiInputRuntime {
         }
     }
 
-    // Only MiuiHome is accepted: hookRecentsBarFollow installs on Android 17 alone, where
-    // POCO Launcher has no supported Java or native path. If POCO ever gains Android 17
-    // support, bind this to the process's selected launcher package (miuiHomePackage)
-    // instead of trusting either package.
+    // Bind to one selected launcher package per process generation. Never trust either
+    // package interchangeably, including after POCO gained Android 17 support.
     private boolean authenticBarCaller(int uid) {
         try {
             android.app.Application app = android.app.ActivityThread.currentApplication();
             if (app == null) return false;
+            String selected = miuiHomePackage(app);
             String[] packages = app.getPackageManager().getPackagesForUid(uid);
-            if (packages != null) for (String name : packages)
-                if ("com.miui.home".equals(name)) return true;
+            return packages != null && java.util.Arrays.asList(packages).contains(selected);
         } catch (Throwable ignored) { }
         return false;
     }

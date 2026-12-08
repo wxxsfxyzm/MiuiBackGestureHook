@@ -209,10 +209,15 @@ done
     def get_launcher_processes(self) -> list[LauncherProcess]:
         result = self.invoke_root(
             r'''
-for pid in $(pidof com.miui.home 2>/dev/null); do
+pkg="$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | sed -n 's#/.*##p' | tail -n 1)"
+case "$pkg" in
+  com.miui.home|com.mi.android.globallauncher) ;;
+  *) pkg="com.miui.home" ;;
+esac
+for pid in $(pidof "$pkg" 2>/dev/null); do
   [ -r "/proc/$pid/cmdline" ] || continue
   name="$(tr '\000' '\n' < "/proc/$pid/cmdline" | head -n 1)"
-  [ "$name" = "com.miui.home" ] || continue
+  [ "$name" = "$pkg" ] || continue
   ppid="$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status")"
   echo "$pid:$ppid"
 done

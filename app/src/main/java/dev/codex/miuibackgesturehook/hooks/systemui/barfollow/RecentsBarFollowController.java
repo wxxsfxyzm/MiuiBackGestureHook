@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 /**
  * A short-lived rendering of SystemUI's own bars, parented below the departing Task.
@@ -32,6 +33,7 @@ import java.util.function.BiConsumer;
 final class RecentsBarFollowController {
     private static final long CAPTURE_MAX_AGE_MS = 500;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final Supplier<String> homePackage;
     private final BiConsumer<String, Throwable> log;
     private final Object lock = new Object();
     private Request pending;
@@ -73,7 +75,8 @@ final class RecentsBarFollowController {
         folmeLoader = loader;
     }
 
-    RecentsBarFollowController(BiConsumer<String, Throwable> log) {
+    RecentsBarFollowController(Supplier<String> homePackage, BiConsumer<String, Throwable> log) {
+        this.homePackage = homePackage;
         this.log = log;
     }
 
@@ -300,7 +303,7 @@ final class RecentsBarFollowController {
         }
         Session session = new Session(request, controller);
         try {
-            TransitionInfo.Change app = selectApp(info, request.capture.display);
+            TransitionInfo.Change app = selectApp(info, request.capture.display, homePackage.get());
             if (app == null || app.getLeash() == null || !app.getLeash().isValid()) {
                 log.accept("Skipped recents: unsupported transition " + info, null);
                 return null;
@@ -332,7 +335,7 @@ final class RecentsBarFollowController {
         }
     }
 
-    private static TransitionInfo.Change selectApp(TransitionInfo info, Rect display) throws Exception {
+    private static TransitionInfo.Change selectApp(TransitionInfo info, Rect display, String expectedHomePackage) throws Exception {
         if (info == null || info.getRootCount() != 1 || info.getRoot(0).getDisplayId() != 0
                 || !info.getRoot(0).getOffset().equals(0, 0)
                 || (info.getFlags() & 128) == 0 || (info.getFlags() & (2 | 16 | 256 | 512)) != 0
@@ -354,8 +357,8 @@ final class RecentsBarFollowController {
                     || !display.equals(change.getStartAbsBounds())
                     || !display.equals(change.getEndAbsBounds())) return null;
             if (type == 2 && (change.getMode() == 1 || change.getMode() == 3)) {
-                if (home || task.topActivity == null
-                        || !"com.miui.home".equals(task.topActivity.getPackageName())) return null;
+                if (home || task.topActivity == null || expectedHomePackage == null
+                        || !expectedHomePackage.equals(task.topActivity.getPackageName())) return null;
                 home = true;
             } else if (type == 1 && (change.getMode() == 4 || change.getMode() == 6)) {
                 if (app != null) return null;

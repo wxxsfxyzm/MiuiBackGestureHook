@@ -8,15 +8,29 @@ import static org.junit.Assert.assertTrue;
 
 public class MiuiHomePackagesTest {
     @Test
-    public void pocoIsSupportedOnlyOnAndroid16() {
-        assertTrue(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.POCO, 36));
-        for (int sdk : new int[]{35, 37, 38}) {
-            assertFalse(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.POCO, sdk));
-            assertEquals(MiuiHomePackages.MIUI,
+    public void pocoIsSupportedFromAndroid16Onwards() {
+        for (int sdk : new int[]{36, 37, 38}) {
+            assertTrue(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.POCO, sdk));
+            assertEquals(MiuiHomePackages.POCO,
                     MiuiHomePackages.selectPackage(sdk, MiuiHomePackages.POCO, false, true));
         }
+        assertFalse(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.POCO, 35));
         assertTrue(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.MIUI, 36));
         assertTrue(MiuiHomePackages.isSupportedPackage(MiuiHomePackages.MIUI, 37));
+    }
+
+    @Test
+    public void android17DefaultLauncherSelectsPocoOnlyWhenItOwnsHome() {
+        assertEquals(MiuiHomePackages.POCO,
+                MiuiHomePackages.selectPackage(37, MiuiHomePackages.POCO, true, true));
+        assertEquals(MiuiHomePackages.MIUI,
+                MiuiHomePackages.selectPackage(37, MiuiHomePackages.MIUI, true, true));
+        assertEquals(MiuiHomePackages.POCO,
+                MiuiHomePackages.selectPackage(37, "third.party.launcher", false, true));
+        assertEquals(MiuiHomePackages.MIUI,
+                MiuiHomePackages.selectPackage(37, "third.party.launcher", true, true));
+        assertEquals(MiuiHomePackages.MIUI,
+                MiuiHomePackages.selectPackage(37, MiuiHomePackages.POCO, true, false));
     }
 
     @Test
@@ -55,9 +69,11 @@ public class MiuiHomePackagesTest {
     }
 
     @Test
-    public void android17CannotAcceptPocoStateEvenIfItsUidMatches() {
-        assertFalse(trusted(MiuiHomePackages.POCO, MiuiHomePackages.POCO,
+    public void android17AcceptsPocoStateOnlyFromItsExactUid() {
+        assertTrue(trusted(MiuiHomePackages.POCO, MiuiHomePackages.POCO,
                 new String[]{MiuiHomePackages.POCO}, 37));
+        assertFalse(trusted(MiuiHomePackages.POCO, MiuiHomePackages.POCO,
+                new String[]{MiuiHomePackages.MIUI, "android"}, 37));
         assertTrue(trusted(MiuiHomePackages.MIUI, MiuiHomePackages.MIUI,
                 new String[]{MiuiHomePackages.MIUI}, 37));
     }

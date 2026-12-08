@@ -8135,7 +8135,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 Context context = ((Context) readField(edgeHandler, "mContext")).getApplicationContext();
                 if (launcherConnection != null) launcherConnection.close();
                 launcherConnection = new LauncherConnectionObserver(service,
-                        () -> systemUiInputArbiterGeneration, (source, receipt) -> {
+                        miuiHomePackage(context), () -> systemUiInputArbiterGeneration,
+                        (source, receipt) -> {
                     // Native onServiceConnected must finish before notifying its newly
                     // initialized Launcher. A retained monitor does not reattach when
                     // only Launcher restarts, so its normal advertisement never reruns.

@@ -24,7 +24,7 @@ public final class MiuiHomePackages {
     }
 
     public static boolean isSupportedPackage(String packageName, int sdk) {
-        return MIUI.equals(packageName) || (sdk == Build.VERSION_CODES.BAKLAVA && POCO.equals(packageName));
+        return MIUI.equals(packageName) || (sdk >= Build.VERSION_CODES.BAKLAVA && POCO.equals(packageName));
     }
 
     public static boolean isLauncherProcess(String processName) {
@@ -41,7 +41,7 @@ public final class MiuiHomePackages {
 
     static String selectPackage(int sdk, String homePackage, boolean miuiEnabled,
                                 boolean pocoEnabled) {
-        if (sdk != Build.VERSION_CODES.BAKLAVA) {
+        if (sdk < Build.VERSION_CODES.BAKLAVA) {
             return MIUI;
         }
         if (POCO.equals(homePackage) && pocoEnabled) {
@@ -54,7 +54,7 @@ public final class MiuiHomePackages {
     }
 
     public static String resolve(Context context) {
-        if (Build.VERSION.SDK_INT != Build.VERSION_CODES.BAKLAVA) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
             return MIUI;
         }
         String ownPackage = context.getPackageName();

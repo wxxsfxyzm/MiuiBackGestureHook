@@ -181,10 +181,15 @@ constexpr char kBroadcastIntentWithFeatureSymbol[] =
         "ActivityManagerServiceProxyImplNtB4_27ActivityManagerServiceProxy26"
         "broadcastIntentWithFeature";
 constexpr char kLauncherProcessName[] = "com.miui.home";
+constexpr char kPocoLauncherProcessName[] = "com.mi.android.globallauncher";
 constexpr char kDataLauncherLibraryTail[] =
         "/base.apk!/lib/arm64-v8a/libapp_launcher.so";
+constexpr char kSplitLauncherLibraryTail[] =
+        "/split_config.arm64_v8a.apk!/lib/arm64-v8a/libapp_launcher.so";
 constexpr char kSystemLauncherLibraryTail[] =
         "/MiuiHome.apk!/lib/arm64-v8a/libapp_launcher.so";
+constexpr char kPocoSystemLauncherLibraryTail[] =
+        "/MiLauncherGlobal.apk!/lib/arm64-v8a/libapp_launcher.so";
 constexpr char kLauncherEntrySymbol[] = "app_entry_point";
 constexpr char kDartLibraryName[] = "libapp.so";
 constexpr char kDartLibraryTail[] = "/libapp.so";
@@ -705,11 +710,16 @@ constexpr bool IsLauncherLibraryPath(const char* path) {
     if (path == nullptr) return false;
     if (StringsEqual(path, "libapp_launcher.so")) return true;
     if (StartsWith(path, "/data/app/") &&
-            EndsWith(path, kDataLauncherLibraryTail)) {
+            (EndsWith(path, kDataLauncherLibraryTail) ||
+             EndsWith(path, kSplitLauncherLibraryTail))) {
         return true;
     }
-    return StartsWith(path, "/product/priv-app/MiuiHome/") &&
-            EndsWith(path, kSystemLauncherLibraryTail);
+    if (StartsWith(path, "/product/priv-app/MiuiHome/") &&
+            EndsWith(path, kSystemLauncherLibraryTail)) {
+        return true;
+    }
+    return StartsWith(path, "/product/priv-app/MiLauncherGlobal/") &&
+            EndsWith(path, kPocoSystemLauncherLibraryTail);
 }
 
 constexpr bool IsDartLibraryPath(const char* path) {
@@ -721,7 +731,13 @@ static_assert(IsLauncherLibraryPath(
         "/data/app/~~token/com.miui.home-token/base.apk!/lib/arm64-v8a/"
         "libapp_launcher.so"));
 static_assert(IsLauncherLibraryPath(
+        "/data/app/~~token/com.mi.android.globallauncher-token/"
+        "split_config.arm64_v8a.apk!/lib/arm64-v8a/libapp_launcher.so"));
+static_assert(IsLauncherLibraryPath(
         "/product/priv-app/MiuiHome/MiuiHome.apk!/lib/arm64-v8a/"
+        "libapp_launcher.so"));
+static_assert(IsLauncherLibraryPath(
+        "/product/priv-app/MiLauncherGlobal/MiLauncherGlobal.apk!/lib/arm64-v8a/"
         "libapp_launcher.so"));
 static_assert(!IsLauncherLibraryPath(
         "/data/app/token/base.apk!/lib/armeabi-v7a/libapp_launcher.so"));
@@ -731,8 +747,19 @@ static_assert(!IsLauncherLibraryPath(
         "/data/local/tmp/base.apk!/lib/arm64-v8a/libapp_launcher.so"));
 static_assert(IsLauncherLibraryPath("libapp_launcher.so"));
 static_assert(StringsEqual("com.miui.home", kLauncherProcessName));
+static_assert(StringsEqual("com.mi.android.globallauncher",
+                           kPocoLauncherProcessName));
 static_assert(!StringsEqual("com.miui.home:remote", kLauncherProcessName));
+static_assert(!StringsEqual("com.mi.android.globallauncher:remote",
+                            kPocoLauncherProcessName));
 static_assert(!StringsEqual("com.evil.home", kLauncherProcessName));
+
+bool MatchesExactCmdline(const char* command_line, size_t result,
+                         const char* expected, size_t expected_length) {
+    return result > expected_length &&
+            command_line[expected_length] == '\0' &&
+            StringsEqual(command_line, expected);
+}
 
 bool IsLauncherProcess() {
     const int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
@@ -745,11 +772,11 @@ bool IsLauncherProcess() {
     close(fd);
     if (result <= 0) return false;
 
-    constexpr size_t expected_length =
-            ConstStringLength(kLauncherProcessName);
-    return static_cast<size_t>(result) > expected_length &&
-            command_line[expected_length] == '\0' &&
-            StringsEqual(command_line, kLauncherProcessName);
+    const size_t length = static_cast<size_t>(result);
+    return MatchesExactCmdline(command_line, length, kLauncherProcessName,
+                               ConstStringLength(kLauncherProcessName)) ||
+            MatchesExactCmdline(command_line, length, kPocoLauncherProcessName,
+                                ConstStringLength(kPocoLauncherProcessName));
 }
 
 bool IsHyosSpawnerProcessFamily() {
