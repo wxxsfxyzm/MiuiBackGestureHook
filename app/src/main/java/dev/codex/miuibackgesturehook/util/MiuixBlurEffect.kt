@@ -39,11 +39,7 @@ fun Modifier.miuixTopBarScroll(scrollBehavior: ScrollBehavior): Modifier {
 
 @Composable
 fun rememberMiuixBlurBackdrop(): LayerBackdrop {
-    val surfaceColor = MiuixTheme.colorScheme.surface
-    return rememberLayerBackdrop {
-        drawRect(surfaceColor)
-        drawContent()
-    }
+    return rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
 }
 
 @Composable

@@ -6,7 +6,7 @@ dexkit = "2.3.1"
 activityCompose = "1.13.0"
 composeMaterialIconsExtended = "1.7.8"
 kotlinxCoroutines = "1.11.0"
-miuix = "0.9.5-rc05"
+miuix = "0.9.5-rc06"
 
 [libraries]
 libxposed-api = { module = "io.github.libxposed:api", version.ref = "libxposed" }
