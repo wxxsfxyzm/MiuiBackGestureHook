@@ -109,6 +109,8 @@ This LSPosed API-102 module restores Xiaomi/MIUI back gestures and optional syst
   the shared configured signing key. Keep keys and credentials out of source control.
 - `versionCode` uses the Git commit count: rebuild after the final source commit before
   handing over an artifact. Preserve API-102 hot-reload verification after installation.
+- Copy each verified Release APK to the ignored
+  `out/releases/MiuiBackGestureHook-<versionName>-<versionCode>-<shortCommit>-release.apk`.
 - Keep native test revisions in separate stashes. Sign commits after required validation;
   device behavior changes need real-device confirmation, not just compilation or counters.
 - Formal side-handoff evidence requires exactly one fresh gesture in a captured session
