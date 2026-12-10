@@ -160,6 +160,14 @@ component, so launcher-owned settings do not become idle Home by package-name in
   Recovery runs on the View owner, revalidates the exact current Home binder/injector/View,
   and respects preference/reload generations and existing App-window retirement. It never
   assumes readiness from elapsed time or replaces an active App window for a repeated bind.
+- Tasks created before `BarFollowAnimationImpl.systemReady` (the boot root Home task) may lack
+  native bar containers on newer builds. Backfill only tasks without one through the native
+  `setSurfaceControl` delegation when the bar lease arms; reparenting and alpha stay native.
+- A Home-task controlling window is routed to the Home bar, never the App bar. The App bar
+  mirrors only the native Home `status_bar_container` OLED offset, and ignores a packet whose
+  single region contradicts its appearance only while its own tint transition is pending.
+- Launcher receives its gesture-state callback only during its first Recents start. Shell
+  delivers state 6 through that same wrapper solely for a runner it has not registered before.
 
 ## Circle to Search and Google features
 

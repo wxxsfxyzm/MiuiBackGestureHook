@@ -270,6 +270,14 @@ final class AppBarWindow implements AutoCloseable {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
+    void mirrorContainerTranslation(float x, float y) {
+        requireMain();
+        if (closed) return;
+        View container = root.requireViewById(resource("id", "status_bar_container"));
+        if (container.getTranslationX() != x) container.setTranslationX(x);
+        if (container.getTranslationY() != y) container.setTranslationY(y);
+    }
+
     Object scope() throws ReflectiveOperationException {
         requireMain();
         if (closed) throw new IllegalStateException("App window already closed");

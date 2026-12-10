@@ -516,6 +516,22 @@ final class AppBarContentPreparation implements AutoCloseable {
         window.promote();
         appTokenReady = true;
         selectLiveRole(role);
+        mirrorHomeBurnInOffset();
+    }
+
+    /** Copy the native Home container's current OLED offset; Xiaomi owns its cadence. */
+    void mirrorHomeBurnInOffset() throws ReflectiveOperationException {
+        requireMain();
+        if (closing || closed || window == null) return;
+        View home = (View) read(primaryInjector, "rootView");
+        View windowRoot = home.getRootView();
+        if (windowRoot == window.root()) return;
+        View container = windowRoot.findViewById(resource(home, "id", "status_bar_container"));
+        if (container == null) return;
+        // Only the exact container that holds the current Home View is the native source.
+        for (android.view.ViewParent parent = home.getParent(); parent != container; parent = parent.getParent())
+            if (!(parent instanceof View)) return;
+        window.mirrorContainerTranslation(container.getTranslationX(), container.getTranslationY());
     }
 
     void queryWindowProof(Runnable armed, Runnable active,

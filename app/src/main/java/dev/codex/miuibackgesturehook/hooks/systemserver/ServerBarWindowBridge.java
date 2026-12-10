@@ -155,6 +155,10 @@ final class ServerBarWindowBridge implements AutoCloseable {
                                     if (code == FIRST_CALL_TRANSACTION + 2) {
                                         if (closed) { lease.retire(); return; }
                                         try {
+                                            try { backfillTaskBarContainers(); }
+                                            catch (Throwable failure) {
+                                                log.accept("Native task bar container backfill unavailable", failure);
+                                            }
                                             lease.arm(() -> {
                                                 Bundle armed = new Bundle();
                                                 armed.putString("phase", "armed");
@@ -254,6 +258,51 @@ final class ServerBarWindowBridge implements AutoCloseable {
         proof.putBoolean("nativeSplitScreen", (Boolean) call(controller, "isInSplitScreen"));
         proof.putBoolean("nativeFullGestureProcessing", (Boolean) read(impl, "mFullGestureProcessing"));
         return proof;
+    }
+
+    /**
+     * Newer HyperOS builds skip CreateBarRunnable until systemReady sets mWmService, so the
+     * boot-created root Home task never receives its status/navigation containers. Replay the
+     * exact native Task.setSurfaceControl delegation for those tasks; native code builds them.
+     */
+    private void backfillTaskBarContainers() throws ReflectiveOperationException {
+        Object wms = read(impl, "mWmService");
+        Object display = read(impl, "mDisplayContent");
+        if (wms == null || display == null) return;
+        ClassLoader loader = impl.getClass().getClassLoader();
+        Class<?> task = Class.forName("com.android.server.wm.Task", false, loader);
+        Method create = impl.getClass().getDeclaredMethod("setSurfaceControl", SurfaceControl.class, task,
+                SurfaceControl.class, SurfaceControl.class, SurfaceControl.Transaction.class);
+        create.setAccessible(true);
+        Method forAllTasks = declared(display.getClass(), "forAllTasks", java.util.function.Consumer.class);
+        Method surface = declared(task, "getSurfaceControl");
+        Method removing = declared(task, "isRemoving");
+        Method pending = declared(task, "getPendingTransaction");
+        java.util.List<String> rebuilt = new java.util.ArrayList<>();
+        synchronized (read(wms, "mGlobalLock")) {
+            java.util.List<Object> tasks = new java.util.ArrayList<>();
+            forAllTasks.invoke(display, (java.util.function.Consumer<Object>) tasks::add);
+            for (Object candidate : tasks) {
+                if (read(candidate, "mStatusBarParent") != null) continue;
+                Object leash = surface.invoke(candidate);
+                if (!valid(leash) || (Boolean) removing.invoke(candidate)) continue;
+                create.invoke(impl, leash, candidate, read(candidate, "mNavBarParent"),
+                        null, pending.invoke(candidate));
+                rebuilt.add(read(candidate, "mTaskId") + "=" + valid(read(candidate, "mStatusBarParent")));
+            }
+        }
+        if (!rebuilt.isEmpty()) log.accept("Native task bar containers backfilled: " + rebuilt, null);
+    }
+
+    private static Method declared(Class<?> owner, String name, Class<?>... parameters) throws NoSuchMethodException {
+        for (Class<?> type = owner; type != null; type = type.getSuperclass()) {
+            try {
+                Method method = type.getDeclaredMethod(name, parameters);
+                method.setAccessible(true);
+                return method;
+            } catch (NoSuchMethodException absent) { }
+        }
+        throw new NoSuchMethodException(owner.getName() + "." + name);
     }
 
     private static boolean valid(Object surface) { return surface instanceof SurfaceControl && ((SurfaceControl) surface).isValid(); }

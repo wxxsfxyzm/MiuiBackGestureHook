@@ -65,6 +65,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
     protected static final String SERVER_BAR_BRIDGE_READY = "server_bar_window_bridge_ready";
     protected static final String SERVER_BAR_FEATURE = "server_bar_owned_multi_status";
     protected static final String SERVER_BAR_APPEARANCE_OWNER = "server_bar_appearance_source_owner";
+    protected static final String SERVER_BAR_HOME_APPEARANCE_ROUTE = "server_bar_home_window_appearance_route";
 
     protected static final int SERVER_CHANGE_INFO_BACK_TOP = 128;
     protected static final int SERVER_CHANGE_INFO_BACK_BELOW = 256;
@@ -279,6 +280,10 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
                             && !java.lang.reflect.Modifier.isNative(method.getModifiers()))
                         ready &= deoptimize(method);
             serverBarLifetimeHooksReady = ready;
+            try { hookServerBarHomeAppearanceRoute(loader, impl, present); }
+            catch (Throwable failure) {
+                moduleLog(Log.WARN, TAG, "Home-window bar appearance routing unavailable; native routing kept", failure);
+            }
             Method systemReady = impl.getDeclaredMethod("systemReady",
                     Class.forName("com.android.server.wm.WindowManagerService", false, loader));
             if (!present.contains(SERVER_BAR_BRIDGE_READY)) recordHookHandle(hook(systemReady)
@@ -459,6 +464,40 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
         } catch (Throwable failure) {
             moduleLog(Log.WARN, TAG, "Native navigation policy proof unavailable; preserving owner", failure);
         }
+    }
+
+    // MiuiStatusBarController.isAppTaskBarOnTop returns App whenever the Home target is
+    // hidden, without checking the controlling window. During an interrupted Home return
+    // that is reopened, Launcher's appearance is then delivered to the App bar, which follows
+    // the App task, and shows Home's icon tint for the whole reopen. A Home-task window is
+    // routed to the Home bar, matching the native branch that already checks the window.
+    private void hookServerBarHomeAppearanceRoute(ClassLoader loader, Class<?> impl, Set<String> present)
+            throws Throwable {
+        Class<?> windowState = Class.forName("com.android.server.wm.WindowState", false, loader);
+        Method route = impl.getDeclaredMethod("getDisplayIdWithStatusIdBit", windowState, int.class);
+        if (route.getReturnType() != int.class) throw new NoSuchMethodException("Bar status routing contract changed");
+        Method update = Class.forName("com.android.server.wm.DisplayPolicy", false, loader)
+                .getDeclaredMethod("updateSystemBarAttributes");
+        if (!deoptimize(update)) throw new IllegalStateException("Bar status routing caller could not be deoptimized");
+        if (!present.contains(SERVER_BAR_HOME_APPEARANCE_ROUTE)) recordHookHandle(hook(route)
+                .setId(SERVER_BAR_HOME_APPEARANCE_ROUTE).intercept(this::routeServerBarHomeAppearance));
+    }
+
+    protected Object routeServerBarHomeAppearance(XposedInterface.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        if (!(result instanceof Integer) || !(chain.getArg(1) instanceof Integer)) return result;
+        int displayId = (Integer) chain.getArg(1);
+        if (displayId != 0 || ((Integer) result >>> 24) != 1) return result;
+        ServerBarWindowBridge bridge = serverBarWindowBridge;
+        if (bridge == null || !bridge.animationEnabled()) return result;
+        try {
+            Object task = invokeAnyMethod(chain.getArg(0), "getTask", new Object[0]);
+            if (task != null && Boolean.TRUE.equals(invokeAnyMethod(task, "isActivityTypeHome", new Object[0])))
+                return displayId;
+        } catch (Throwable failure) {
+            moduleLog(Log.WARN, TAG, "Home-window bar appearance routing unreadable; native route kept", failure);
+        }
+        return result;
     }
 
     protected Object serverBarOwnedFeature(XposedInterface.Chain chain) throws Throwable {

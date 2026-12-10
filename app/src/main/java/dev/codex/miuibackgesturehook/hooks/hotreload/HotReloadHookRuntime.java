@@ -860,6 +860,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
         switch (hookId) {
             case SERVER_BAR_BRIDGE_READY:
                 return this::serverBarBridgeReady;
+            case SERVER_BAR_HOME_APPEARANCE_ROUTE:
+                return this::routeServerBarHomeAppearance;
             case SERVER_BAR_FEATURE:
                 return this::serverBarOwnedFeature;
             // Retired speculative routing override; restore native A16/A17 policy.
@@ -878,6 +880,11 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::configureAppBarViewFactory;
             case BAR_HOME_BOUND:
                 return this::homeBarBound;
+            case BAR_APP_STALE_ATTRIBUTES:
+                return this::filterAppBarStaleAttributes;
+            case BAR_BURN_IN_SHIFT:
+            case BAR_BURN_IN_STOP:
+                return this::mirrorAppBarBurnIn;
             case BAR_DARK_STATE:
                 return this::provideAppBarDarkState;
             case BAR_APP_APPEARANCE:
@@ -925,6 +932,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::prepareRecentsBarFollow;
             case BAR_START:
                 return this::startRecentsBarFollow;
+            case BAR_GESTURE_PRIME:
+                return this::primeRecentsGestureCallback;
             case BAR_CLEANUP:
                 return this::cleanupRecentsBarFollow;
             case "systemui_block_miui_gesture_line_progress":
