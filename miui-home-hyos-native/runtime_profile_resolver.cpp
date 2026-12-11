@@ -146,6 +146,25 @@ namespace miui_home_runtime_profile {
             return false;
         }
 
+        // Scan pre-filters. A linear scan visits millions of offsets, but each
+        // matcher first requires one specific instruction at the scanned
+        // offset. Testing that word directly skips the full bounds-checked
+        // matcher everywhere else; the matcher still proves every condition.
+        // The caller's loop bound keeps |offset| inside the scanned segment.
+        uint32_t ScannedWord(const ElfView &view, uintptr_t offset) {
+            uint32_t word = 0u;
+            memcpy(&word, view.base + offset, sizeof(word));
+            return word;
+        }
+
+        bool IsBlWord(uint32_t word) {
+            return (word & 0xfc000000u) == 0x94000000u;
+        }
+
+        bool IsAdrpWord(uint32_t word, uint32_t reg) {
+            return (word & 0x9f00001fu) == (0x90000000u | reg);
+        }
+
         bool ReadInstruction(const ElfView &view, uintptr_t offset,
                 uint32_t *instruction) {
             if (instruction == nullptr ||
@@ -591,6 +610,12 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x108u;
                      offset += 4u) {
+                    const uint32_t first = ScannedWord(view, offset);
+                    if (first != kSideFamilyPrologue[0] &&
+                            first != kSide6144Prologue[0] &&
+                            first != kSide308Prologue[0]) {
+                        continue;
+                    }
                     uintptr_t edge = 0u;
                     if (!IsSideCandidate(view, imports, offset, &edge)) continue;
                     matched_side = offset;
@@ -673,6 +698,7 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 52u;
                      offset += 4u) {
+                    if (!IsAdrpWord(ScannedWord(view, offset), 8u)) continue;
                     uintptr_t pointer = 0u;
                     uintptr_t state = 0u;
                     if (!IsRuntimeCandidate(view, imports, offset, &pointer, &state)) {
@@ -744,6 +770,7 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x84u;
                      offset += 4u) {
+                    if (!IsBlWord(ScannedWord(view, offset))) continue;
                     uintptr_t candidate_vtable = 0u;
                     if (!IsRStringCandidate(view, imports, offset,
                             &candidate_vtable)) {
@@ -781,7 +808,8 @@ namespace miui_home_runtime_profile {
                     continue;
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t call = start; call <= load.end - 4u; call += 4u) {
-                    if (!CallTargetsImport(view, call, action_got)) continue;
+                    if (!IsBlWord(ScannedWord(view, call)) ||
+                            !CallTargetsImport(view, call, action_got)) continue;
                     ++action_count;
                     uintptr_t seen[32]{};
                     size_t seen_size = 0u;
@@ -993,7 +1021,8 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 0x17u) & ~uintptr_t{3u};
                 for (uintptr_t call = start; call <= load.end - 0x28u;
                      call += 4u) {
-                    if (!IsXiaoAiStringCallCandidate(view, imports, call)) {
+                    if (!IsBlWord(ScannedWord(view, call)) ||
+                            !IsXiaoAiStringCallCandidate(view, imports, call)) {
                         continue;
                     }
                     uint32_t local_matches = 0u;
@@ -1117,6 +1146,7 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x3cu;
                      offset += 4u) {
+                    if (ScannedWord(view, offset) != 0xa9be7bfdu) continue;
                     uintptr_t pointer = 0u;
                     uintptr_t state = 0u;
                     if (!IsModernRuntimeAcquireHelper(view, imports, offset, &pointer,
@@ -1142,7 +1172,8 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x10u;
                      offset += 4u) {
-                    if (!CallTargetsImport(view, offset,
+                    if (!IsBlWord(ScannedWord(view, offset)) ||
+                            !CallTargetsImport(view, offset,
                             imports.runtime_get_binder) ||
                             offset < 8u) {
                         continue;
@@ -1290,7 +1321,10 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0xd4u;
                      offset += 4u) {
-                    if (!IsContextualSupportCandidate(view, imports, offset)) {
+                    const uint32_t first = ScannedWord(view, offset);
+                    if ((first != kContextualSupportPrologue[0] &&
+                            first != kContextualSupport6144Prologue[0]) ||
+                            !IsContextualSupportCandidate(view, imports, offset)) {
                         continue;
                     }
                     matched = offset;
@@ -1340,7 +1374,10 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x2cu;
                      offset += 4u) {
-                    if (!IsContextualInvokeCandidate(view, offset,
+                    const uint32_t first = ScannedWord(view, offset);
+                    if ((first != kContextualInvokePrologue[0] &&
+                            first != kContextualInvoke6144Prologue[0]) ||
+                            !IsContextualInvokeCandidate(view, offset,
                             support_offset)) {
                         continue;
                     }
@@ -1472,6 +1509,11 @@ namespace miui_home_runtime_profile {
                 const uintptr_t start = (load.start + 3u) & ~uintptr_t{3u};
                 for (uintptr_t offset = start; offset <= load.end - 0x140u;
                      offset += 4u) {
+                    const uint32_t first = ScannedWord(view, offset);
+                    if (first != kContextualLongPressPrologue[0] &&
+                            first != kContextualLongPress6144Prologue[0]) {
+                        continue;
+                    }
                     bool external = false;
                     if (!IsContextualLongPressCandidate(view, imports, offset,
                             &external)) {
@@ -1660,7 +1702,8 @@ namespace miui_home_runtime_profile {
                 // LongPressManagerInner::dispatch_active(self, event) selects its
                 // native Default/Enhanced handler, then feeds the same event to
                 // the detector. Both window and monitor paths converge here.
-                if (call < load.start + 56u || !CallTargetsImport(view, call, action_got)
+                if (call < load.start + 56u || !IsBlWord(ScannedWord(view, call))
+                        || !CallTargetsImport(view, call, action_got)
                         || !InstructionEquals(view, call - 24u, 0xaa0003f3u)
                         || !InstructionEquals(view, call - 20u, 0xaa0103f4u)
                         || !InstructionEquals(view, call - 12u, 0xaa1403e0u)
@@ -1750,7 +1793,8 @@ namespace miui_home_runtime_profile {
                 // getActionMasked, and finish receives (receiver, token, id, true).
                 ReceiverArgumentSaves saves{};
                 uint32_t id_reg = 0u, action_reg = 0u;
-                if (call < load.start + 64u || !CallTargetsImport(view, call, id_got)
+                if (call < load.start + 64u || !IsBlWord(ScannedWord(view, call))
+                        || !CallTargetsImport(view, call, id_got)
                         || !ResolveReceiverArgumentSaves(view, call - 24u, call, &saves)
                         || !ReadMovRegister(view, call + 4u, false, 0u, &id_reg)
                         || !IsDistinctSavedRegister(id_reg, saves)
@@ -2052,7 +2096,8 @@ namespace miui_home_runtime_profile {
             if ((load.flags & (PF_R | PF_X)) != (PF_R | PF_X)) continue;
             for (uintptr_t at = (load.start + 3u) & ~uintptr_t{3}; at + 8u <= load.end; at += 4u) {
                 uintptr_t target = 0u;
-                if (DecodeAddressPair(view, at, 0u, &target) && target == log_template) {
+                if (IsAdrpWord(ScannedWord(view, at), 0u) &&
+                        DecodeAddressPair(view, at, 0u, &target) && target == log_template) {
                     site = at;
                     ++sites;
                 }
