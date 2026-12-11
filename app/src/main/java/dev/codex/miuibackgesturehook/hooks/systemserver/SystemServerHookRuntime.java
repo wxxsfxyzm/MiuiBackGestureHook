@@ -321,6 +321,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             Object result = chain.proceed();
             ServerBarWindowBridge bridge = serverBarWindowBridge;
             if (bridge != null) bridge.recordNative(controller, null);
+            if (bridge != null && bridge.animationEnabled()) recentsStatusRelease.onFrame(controller);
             return result;
         }
     }

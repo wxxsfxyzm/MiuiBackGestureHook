@@ -27,6 +27,8 @@ final class ServerRecentsStatusRelease {
     static final int NONE = 0;
     static final int RELEASE = 1;
     static final int RESTORE = -1;
+    /** Native Home status alpha below which its revealed content is no longer visible. */
+    static final float HOME_FADED_ALPHA = 0.05f;
 
     private static final String SERVICE = "com.android.server.statusbar.StatusBarManagerService";
     private static final String[] SERVICE_CALLERS = {"disableForUser", "disable2ForUser", "disable",
@@ -39,6 +41,8 @@ final class ServerRecentsStatusRelease {
     // Incremented under the service lock for every launcher-package record request.
     private final AtomicLong launcherRequests = new AtomicLong();
     private volatile boolean ready;
+    // Pending reveal for the current native App-bar target; bar owner thread.
+    private volatile Arm armed;
     private volatile boolean retired;
     private volatile Object service;
     // Mutated only while holding the service's mLock.
@@ -189,14 +193,47 @@ final class ServerRecentsStatusRelease {
                     (Boolean) ServerBarWindowBridge.read(controller, "mLastAppBarVisible"));
             if (direction == NONE) return;
             if (direction == RESTORE) {
+                armed = null;
                 if (masked != null) post(this::restore);
                 return;
             }
-            long request = launcherRequests.get();
-            post(() -> release(request));
+            // The Home bar stays at full alpha in Recents with its content hidden only by
+            // the launcher's record. Revealing now would show that content on the fading
+            // Home bar beside the App bar. Arm the release for this target and publish it
+            // once the native Home alpha has faded out.
+            armed = new Arm(controller, launcherRequests.get());
+            onFrame(controller);
         } catch (Throwable failure) {
+            armed = null;
             log.accept("Recents status release decision unreadable; native timing kept", failure);
         }
+    }
+
+    /** Called after each native bar-follow frame on the bar owner's thread. */
+    void onFrame(Object controller) {
+        Arm arm = armed;
+        if (arm == null || arm.controller != controller) return;
+        try {
+            Object alpha = ServerBarWindowBridge.read(controller, "mCurrentStatusBarAlpha");
+            if (!(alpha instanceof Float) || !homeFaded((Float) alpha)) return;
+            armed = null;
+            post(() -> release(arm.request));
+        } catch (Throwable failure) {
+            armed = null;
+            log.accept("Recents status release frame unreadable; native timing kept", failure);
+        }
+    }
+
+    static boolean homeFaded(float homeAlpha) {
+        return homeAlpha <= HOME_FADED_ALPHA;
+    }
+
+    private static final class Arm {
+        final Object controller;
+        // Launcher-request epoch at the native decision: any later launcher request,
+        // including its own release, invalidates this pending reveal.
+        final long request;
+        Arm(Object controller, long request) { this.controller = controller; this.request = request; }
     }
 
     private Object service() throws ReflectiveOperationException {
@@ -287,6 +324,7 @@ final class ServerRecentsStatusRelease {
     /** Hot reload: stop new work and publish the unmasked state before hooks are replaced. */
     void retire() {
         retired = true;
+        armed = null;
         if (masked == null) return;
         try {
             Object owner = service();
