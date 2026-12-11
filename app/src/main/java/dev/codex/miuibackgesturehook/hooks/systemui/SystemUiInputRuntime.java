@@ -3769,8 +3769,13 @@ public abstract class SystemUiInputRuntime extends HookRuntimeCore {
             }
             return () -> {
                 if (exactIdentity) {
+                    // This runs right after stock finishBackAnimation(), whose
+                    // resetTouchTracker() unconditionally swaps the trackers (the
+                    // finished one is reset into the queued slot). The quiescence
+                    // boundary is therefore the swapped pair; any other identity
+                    // still means another gesture touched Shell and is skipped.
                     recoverStaleCloseTransitionRequest(
-                            finishedController, currentTracker, queuedTracker,
+                            finishedController, queuedTracker, currentTracker,
                             finishCallback, session.id);
                 }
                 if (!exactIdentity) {
