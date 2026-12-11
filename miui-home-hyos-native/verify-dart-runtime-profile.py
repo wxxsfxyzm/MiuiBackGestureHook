@@ -95,6 +95,51 @@ def resolve_dart_runtime_profile(
         value += ((load >> 10) & 0xFFF) * 8
         return value if value < 0x1000000 else None
 
+    def decode_branch(rva: int, instruction: int, opcode: int, mask: int,
+                      shift: int, bits: int) -> int | None:
+        if instruction & mask != opcode:
+            return None
+        immediate = (instruction >> shift) & ((1 << bits) - 1)
+        if immediate & (1 << (bits - 1)):
+            immediate -= 1 << bits
+        return rva + immediate * 4
+
+    def bne_target(rva: int, instruction: int) -> int | None:
+        return decode_branch(rva, instruction, 0x54000001, 0xFF00001F, 5, 19)
+
+    def b_target(rva: int, instruction: int) -> int | None:
+        return decode_branch(rva, instruction, 0x14000000, 0xFC000000, 0, 26)
+
+    def executable(rva: int) -> bool:
+        return any(start <= rva < end for start, end in executable_ranges)
+
+    def cached_init(rva: int, code: list[int], i: int):
+        """Mirror MatchCachedOverviewInit: static result cache fast path."""
+        cache = load_x0_offset(code[i + 1])
+        state = load_x0_offset(code[i + 5])
+        prepare = bl_target(rva + (i + 15) * 4, code[i + 15])
+        if (
+            code[i] == 0xF9403F40 and cache and code[i + 2] == 0x6B16001F
+            and bne_target(rva + (i + 3) * 4, code[i + 3]) == rva + (i + 18) * 4
+            and code[i + 4] == 0xF9403F40 and state and state != cache
+            and code[i + 6:i + 9] == [0xF9402370, 0x6B10001F, 0x54000061]
+            and code[i + 9] & 0xFFC003FF == 0xF9400362
+            and bl_target(rva + (i + 10) * 4, code[i + 10]) == unbox
+            and code[i + 13:i + 15] == [0xF90001F0, 0xF9402B64]
+            and prepare is not None and executable(prepare)
+            and code[i + 16] == 0xAA0003E1
+            and b_target(rva + (i + 17) * 4, code[i + 17]) == rva + (i + 19) * 4
+            and code[i + 18] == 0xAA0003E1
+        ):
+            return state, cache, prepare
+        return None
+
+    def cached_words(rva: int, count: int) -> list[int] | None:
+        for start, end in executable_ranges:
+            if start <= rva and rva + count * 4 <= end:
+                return words(rva, count)
+        return None
+
     executable_ranges = [
         (virtual, virtual + file_size)
         for virtual, _file, file_size, _memory, flags in segments
@@ -166,10 +211,30 @@ def resolve_dart_runtime_profile(
             f"Dart resolver transition candidates: {len(transition)}"
         )
 
+    return_tail_words = [0xAA1603E0, 0xAA1D03EF, 0xA8C179FD, 0xD65F03C0]
+    epilogues: dict[int, int] = {}
     enters = []
     enter_prefix = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF,
                     0xAA0103E2, 0xF81F83A1, 0xF9403F40)
     for rva, code in candidates(enter_prefix, 29):
+        long_code = cached_words(rva, 35)
+        cached = cached_init(rva, long_code, 5) if long_code else None
+        if cached is not None:
+            state, cache, prepare = cached
+            argument = pool_object(long_code[25], long_code[26], 3)
+            shared = pool_object(long_code[27], long_code[28], 5)
+            publish = bl_target(rva + 120, long_code[30])
+            if (
+                long_code[24] == 0xF85F83A2
+                and argument is not None and shared is not None
+                and long_code[29] & 0xFFC003FF == 0xF9400364
+                and publish is not None and executable(publish)
+                and long_code[31:35] == return_tail_words
+            ):
+                enters.append((rva, state, argument, shared, prepare,
+                               publish, cache))
+                epilogues[rva] = rva + 31 * 4
+            continue
         state = load_x0_offset(code[6])
         argument = pool_object(code[19], code[20], 3)
         shared = pool_object(code[21], code[22], 5)
@@ -189,11 +254,30 @@ def resolve_dart_runtime_profile(
                                 0xA8C179FD, 0xD65F03C0]
             and prepare is not None and publish is not None
         ):
-            enters.append((rva, state, argument, shared, prepare, publish))
+            enters.append((rva, state, argument, shared, prepare, publish, 0))
+            epilogues[rva] = rva + 25 * 4
 
     exits = []
     exit_prefix = (0xA9BF79FD, 0xAA0F03FD, 0xD10041EF)
     for rva, code in candidates(exit_prefix, 44):
+        long_code = cached_words(rva, 50)
+        cached = None
+        if long_code and long_code[3:6] == [0xB8413080, 0xB841F081, 0x8B1C8021] \
+                and long_code[19] == 0xF81F83A5:
+            cached = cached_init(rva, long_code, 20)
+        if cached is not None:
+            state, cache, prepare = cached
+            shared = pool_object(long_code[40], long_code[41], 2)
+            publish = bl_target(rva + 180, long_code[45])
+            if (
+                long_code[39] == 0xF85F83A5 and shared is not None
+                and long_code[44] & 0xFFC003FF == 0xF9400364
+                and publish is not None and executable(publish)
+                and long_code[46:50] == return_tail_words
+            ):
+                exits.append((rva, state, shared, prepare, publish, cache))
+                epilogues[rva] = rva + 46 * 4
+            continue
         state = load_x0_offset(code[21])
         shared = pool_object(code[34], code[35], 2)
         prepare = bl_target(rva + 124, code[31])
@@ -211,7 +295,8 @@ def resolve_dart_runtime_profile(
                                 0xA8C179FD, 0xD65F03C0]
             and prepare is not None and publish is not None
         ):
-            exits.append((rva, state, shared, prepare, publish))
+            exits.append((rva, state, shared, prepare, publish, 0))
+            epilogues[rva] = rva + 40 * 4
 
     def same_family(enter, exit_):
         return (
@@ -316,8 +401,8 @@ def resolve_dart_runtime_profile(
     drawer_epilogue = (
         drawer_callers[0] + 4 if len(drawer_callers) == 1 else 0
     )
-    enter_epilogue = selected_enter[0] + 25 * 4
-    exit_epilogue = selected_exit[0] + 40 * 4
+    enter_epilogue = epilogues[selected_enter[0]]
+    exit_epilogue = epilogues[selected_exit[0]]
     home_notify = home_notifies[0]
     home_code = words(home_notify, 113)
     string_layout = [
