@@ -58,6 +58,8 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
     protected static final String SERVER_BAR_CALLBACK_RUN_PREFIX = "server_bar_follow_callback_run_";
     protected static final String SERVER_BAR_MUTATION_PREFIX = "server_bar_follow_mutation_";
     private final ThreadLocal<Object> rejectedServerBarState = new ThreadLocal<>();
+    // Controller whose native Folme onUpdate frame is running on this thread.
+    private final ThreadLocal<Object> serverBarFrameController = new ThreadLocal<>();
     private final ServerBarFollowLifecycle serverBarFollowLifecycle = new ServerBarFollowLifecycle();
     private boolean serverBarLifetimeHooksReady;
     private volatile ServerBarWindowBridge serverBarWindowBridge;
@@ -318,7 +320,15 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
         Object controller = readField(callback, "this$0");
         try (ServerBarFollowLifecycle.Permit permit = serverBarFollowLifecycle.enter(callback, controller)) {
             if (permit == null) return null;
-            Object result = chain.proceed();
+            Object previousFrame = serverBarFrameController.get();
+            serverBarFrameController.set(controller);
+            Object result;
+            try {
+                result = chain.proceed();
+            } finally {
+                if (previousFrame == null) serverBarFrameController.remove();
+                else serverBarFrameController.set(previousFrame);
+            }
             ServerBarWindowBridge bridge = serverBarWindowBridge;
             if (bridge != null) bridge.recordNative(controller, null);
             if (bridge != null && bridge.animationEnabled()) recentsStatusRelease.onFrame(controller);
@@ -370,7 +380,15 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             String operation = chain.getExecutable().getName();
             if (bridge != null)
                 bridge.recordDecision(chain.getThisObject(), operation, "before", chain.getArgs());
-            Object result = chain.proceed();
+            Object result;
+            if (operation.equals("updateHomeBarAlpha") && bridge != null && bridge.animationEnabled()
+                    && serverBarFrameController.get() == chain.getThisObject()
+                    && chain.getArgs().size() == 3 && chain.getArg(1) instanceof Float
+                    && recentsStatusRelease.overridesHomeAlpha(chain.getThisObject())) {
+                result = chain.proceed(new Object[]{chain.getArg(0), 0f, chain.getArg(2)});
+            } else {
+                result = chain.proceed();
+            }
             if (bridge != null)
                 bridge.recordDecision(chain.getThisObject(), operation, "after", chain.getArgs());
             if (bridge != null && bridge.animationEnabled() && operation.equals("animateStatusBarTo"))

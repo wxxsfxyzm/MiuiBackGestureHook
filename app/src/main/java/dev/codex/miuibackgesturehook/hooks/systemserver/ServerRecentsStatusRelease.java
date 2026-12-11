@@ -27,8 +27,6 @@ final class ServerRecentsStatusRelease {
     static final int NONE = 0;
     static final int RELEASE = 1;
     static final int RESTORE = -1;
-    /** Native Home status alpha below which its revealed content is no longer visible. */
-    static final float HOME_FADED_ALPHA = 0.05f;
 
     private static final String SERVICE = "com.android.server.statusbar.StatusBarManagerService";
     private static final String[] SERVICE_CALLERS = {"disableForUser", "disable2ForUser", "disable",
@@ -41,8 +39,12 @@ final class ServerRecentsStatusRelease {
     // Incremented under the service lock for every launcher-package record request.
     private final AtomicLong launcherRequests = new AtomicLong();
     private volatile boolean ready;
-    // Pending reveal for the current native App-bar target; bar owner thread.
+    // Reveal for the current native App-bar target. Created on the bar owner thread;
+    // cleared there, on the service handler, or by a launcher request.
     private volatile Arm armed;
+    // Whether the launcher's latest primary request carried the Recents bits. A hint for
+    // the visual Home-bar override only; release() still proves the exact record.
+    private volatile boolean launcherHiding;
     private volatile boolean retired;
     private volatile Object service;
     // Mutated only while holding the service's mLock.
@@ -172,7 +174,14 @@ final class ServerRecentsStatusRelease {
     /** Hooked manageDisableListLocked(userId, what, token, pkg, which); caller holds mLock. */
     Object manage(XposedInterface.Chain chain) throws Throwable {
         if (reapplying.get() == null) {
-            if (MiuiHomePackages.isKnownPackage((String) chain.getArg(3))) launcherRequests.incrementAndGet();
+            if (MiuiHomePackages.isKnownPackage((String) chain.getArg(3))) {
+                launcherRequests.incrementAndGet();
+                // Any launcher decision ends the current reveal and its Home-bar override.
+                armed = null;
+                if ((Integer) chain.getArg(4) == 1) {
+                    launcherHiding = ((Integer) chain.getArg(1) & RECENTS_FLAGS) != 0;
+                }
+            }
             Object current = masked;
             if (current != null && recordToken.get(current) == chain.getArg(2)) {
                 // The launcher made a new decision for this record: it supersedes the mask.
@@ -193,46 +202,64 @@ final class ServerRecentsStatusRelease {
                     (Boolean) ServerBarWindowBridge.read(controller, "mLastAppBarVisible"));
             if (direction == NONE) return;
             if (direction == RESTORE) {
-                armed = null;
-                if (masked != null) post(this::restore);
+                Arm arm = armed;
+                if (arm == null) return;
+                // Keep the Home bar hidden until the launcher's record is dispatched again.
+                post(() -> {
+                    restore();
+                    if (armed == arm) armed = null;
+                });
                 return;
             }
-            // The Home bar stays at full alpha in Recents with its content hidden only by
-            // the launcher's record. Revealing now would show that content on the fading
-            // Home bar beside the App bar. Arm the release for this target and publish it
-            // once the native Home alpha has faded out.
+            if (!launcherHiding) {
+                armed = null;
+                return;
+            }
+            // In Recents the native Home bar stays opaque and only the launcher's record
+            // hides its content. Revealing would expose that content on the fading Home
+            // bar beside the App bar on the card. For this App-bar target (whose native
+            // Home alpha target is already 0) write 0 to the Home container on each
+            // native frame, and reveal once such a frame has been applied, so the content
+            // follows only the App bar from the start of the card.
             armed = new Arm(controller, launcherRequests.get());
-            onFrame(controller);
         } catch (Throwable failure) {
             armed = null;
             log.accept("Recents status release decision unreadable; native timing kept", failure);
         }
     }
 
-    /** Called after each native bar-follow frame on the bar owner's thread. */
+    /**
+     * Native frame path only: whether this frame's Home-bar alpha write is replaced by 0.
+     * The native Folme state is untouched; only the container Surface write changes.
+     */
+    boolean overridesHomeAlpha(Object controller) {
+        Arm arm = armed;
+        if (arm == null || arm.controller != controller || retired) return false;
+        arm.overridden = true;
+        return true;
+    }
+
+    /** Called after each native bar-follow frame (its transaction applied) on the bar owner thread. */
     void onFrame(Object controller) {
         Arm arm = armed;
-        if (arm == null || arm.controller != controller) return;
+        if (arm == null || arm.controller != controller || !arm.overridden || arm.posted) return;
+        arm.posted = true;
         try {
-            Object alpha = ServerBarWindowBridge.read(controller, "mCurrentStatusBarAlpha");
-            if (!(alpha instanceof Float) || !homeFaded((Float) alpha)) return;
-            armed = null;
             post(() -> release(arm.request));
         } catch (Throwable failure) {
             armed = null;
-            log.accept("Recents status release frame unreadable; native timing kept", failure);
+            log.accept("Recents status release dispatch failed; native timing kept", failure);
         }
-    }
-
-    static boolean homeFaded(float homeAlpha) {
-        return homeAlpha <= HOME_FADED_ALPHA;
     }
 
     private static final class Arm {
         final Object controller;
         // Launcher-request epoch at the native decision: any later launcher request,
-        // including its own release, invalidates this pending reveal.
+        // including its own release, invalidates this reveal.
         final long request;
+        // Bar owner thread only.
+        boolean overridden;
+        boolean posted;
         Arm(Object controller, long request) { this.controller = controller; this.request = request; }
     }
 

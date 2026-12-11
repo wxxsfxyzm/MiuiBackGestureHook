@@ -157,11 +157,14 @@ component, so launcher-owned settings do not become idle Home by package-name in
   haptic and material options keep their feature gates and native lifecycle; visual-only
   overlays are non-touchable and cannot select commit, change routing or force platform support.
 - Launchers that hide status content in Recents keep their own StatusBarManager disable record.
-  After the native follow commits an App-bar target and its Home alpha has faded out (the Home
-  bar stays opaque in Recents with only that record hiding its content), system_server masks
-  only those Recents bits of the single current Home launcher's record from the merged state,
-  so content follows the App-bar reveal; the record itself is never edited. A new launcher request for that token,
-  a Home-bar target, record removal or hot reload ends the mask. Ambiguity keeps Xiaomi's timing.
+  The native Home bar stays opaque there with only that record hiding its content. When the
+  native follow commits an App-bar target while the launcher hides, only native Folme frame
+  writes of the Home container alpha become 0 (the Home target is already 0; Folme state is
+  untouched). After such a frame is applied, system_server masks only those Recents bits of
+  the single current Home launcher's record from the merged state, so content follows the
+  App bar from the start of the card; the record itself is never edited. Any launcher request,
+  a Home-bar target, record removal or hot reload ends the override and mask. Ambiguity keeps
+  Xiaomi's timing.
 - Status-bar follow retries a missed startup after the native Home binder completes binding.
   Recovery runs on the View owner, revalidates the exact current Home binder/injector/View,
   and respects preference/reload generations and existing App-window retirement. It never

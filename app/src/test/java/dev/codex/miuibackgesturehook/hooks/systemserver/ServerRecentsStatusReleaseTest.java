@@ -42,14 +42,6 @@ public class ServerRecentsStatusReleaseTest {
     }
 
     @Test
-    public void revealWaitsForTheHomeBarToFade() {
-        assertFalse(ServerRecentsStatusRelease.homeFaded(1f));
-        assertFalse(ServerRecentsStatusRelease.homeFaded(0.2f));
-        assertTrue(ServerRecentsStatusRelease.homeFaded(0.05f));
-        assertTrue(ServerRecentsStatusRelease.homeFaded(0f));
-    }
-
-    @Test
     public void maskKeepsUnrelatedLauncherFlags() {
         int expand = 0x00010000;
         assertEquals(expand, ServerRecentsStatusRelease.masked(ServerRecentsStatusRelease.RECENTS_FLAGS | expand));
