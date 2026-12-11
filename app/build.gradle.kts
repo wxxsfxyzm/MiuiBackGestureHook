@@ -81,7 +81,7 @@ android {
         minSdk = 36
         targetSdk = 37
         versionCode = gitVersionCode.get()
-        versionName = "0.16.1"
+        versionName = "0.16.2"
 
         ndk {
             abiFilters += "arm64-v8a"
