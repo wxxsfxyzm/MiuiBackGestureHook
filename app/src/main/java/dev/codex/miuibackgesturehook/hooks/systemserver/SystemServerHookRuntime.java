@@ -61,11 +61,18 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
     private final ServerBarFollowLifecycle serverBarFollowLifecycle = new ServerBarFollowLifecycle();
     private boolean serverBarLifetimeHooksReady;
     private volatile ServerBarWindowBridge serverBarWindowBridge;
+    private final ServerRecentsStatusRelease recentsStatusRelease =
+            new ServerRecentsStatusRelease((message, failure) -> {
+                if (failure == null) moduleLog(Log.INFO, TAG, message);
+                else moduleLog(Log.WARN, TAG, message, failure);
+            });
     private final AtomicInteger serverNavigationPolicyEpoch = new AtomicInteger();
     protected static final String SERVER_BAR_BRIDGE_READY = "server_bar_window_bridge_ready";
     protected static final String SERVER_BAR_FEATURE = "server_bar_owned_multi_status";
     protected static final String SERVER_BAR_APPEARANCE_OWNER = "server_bar_appearance_source_owner";
     protected static final String SERVER_BAR_HOME_APPEARANCE_ROUTE = "server_bar_home_window_appearance_route";
+    protected static final String SERVER_RECENTS_STATUS_GATHER = ServerRecentsStatusRelease.GATHER_ID;
+    protected static final String SERVER_RECENTS_STATUS_MANAGE = ServerRecentsStatusRelease.MANAGE_ID;
 
     protected static final int SERVER_CHANGE_INFO_BACK_TOP = 128;
     protected static final int SERVER_CHANGE_INFO_BACK_BELOW = 256;
@@ -280,6 +287,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
                             && !java.lang.reflect.Modifier.isNative(method.getModifiers()))
                         ready &= deoptimize(method);
             serverBarLifetimeHooksReady = ready;
+            if (ready) hookRecentsStatusRelease(loader, present);
             try { hookServerBarHomeAppearanceRoute(loader, impl, present); }
             catch (Throwable failure) {
                 moduleLog(Log.WARN, TAG, "Home-window bar appearance routing unavailable; native routing kept", failure);
@@ -364,8 +372,32 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             Object result = chain.proceed();
             if (bridge != null)
                 bridge.recordDecision(chain.getThisObject(), operation, "after", chain.getArgs());
+            if (bridge != null && bridge.animationEnabled() && operation.equals("animateStatusBarTo"))
+                recentsStatusRelease.onStatusBarTarget(chain.getThisObject(), chain.getArgs().toArray());
             return result;
         }
+    }
+
+    private void hookRecentsStatusRelease(ClassLoader loader, Set<String> present) {
+        try {
+            recentsStatusRelease.resolve(loader, this::deoptimize);
+            if (!present.contains(SERVER_RECENTS_STATUS_GATHER))
+                recordHookHandle(hook(recentsStatusRelease.gatherMethod())
+                        .setId(SERVER_RECENTS_STATUS_GATHER).intercept(this::gatherRecentsStatusDisable));
+            if (!present.contains(SERVER_RECENTS_STATUS_MANAGE))
+                recordHookHandle(hook(recentsStatusRelease.manageMethod())
+                        .setId(SERVER_RECENTS_STATUS_MANAGE).intercept(this::manageRecentsStatusDisable));
+        } catch (Throwable failure) {
+            moduleLog(Log.WARN, TAG, "Recents status release unavailable; launcher timing kept", failure);
+        }
+    }
+
+    protected Object gatherRecentsStatusDisable(XposedInterface.Chain chain) throws Throwable {
+        return recentsStatusRelease.gather(chain);
+    }
+
+    protected Object manageRecentsStatusDisable(XposedInterface.Chain chain) throws Throwable {
+        return recentsStatusRelease.manage(chain);
     }
 
     private Object syntheticBarController(Object owner) throws ReflectiveOperationException {
@@ -552,8 +584,11 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             });
             else serverBarFollowLifecycle.cancelReloadReservation();
             moduleLog(Log.WARN, TAG, "Native bar retirement not committed; rejected reload keeps old runtime recovery");
-        } else if (bridge != null) {
-            moduleLog(Log.INFO, TAG, "Native bar restoration and lease cleanup completed within this hot-reload request");
+        } else {
+            // Publish the launcher's real disable state before the merge hooks are replaced.
+            recentsStatusRelease.retire();
+            if (bridge != null)
+                moduleLog(Log.INFO, TAG, "Native bar restoration and lease cleanup completed within this hot-reload request");
         }
         return ready;
     }

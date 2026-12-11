@@ -864,6 +864,10 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::routeServerBarHomeAppearance;
             case SERVER_BAR_FEATURE:
                 return this::serverBarOwnedFeature;
+            case SERVER_RECENTS_STATUS_GATHER:
+                return this::gatherRecentsStatusDisable;
+            case SERVER_RECENTS_STATUS_MANAGE:
+                return this::manageRecentsStatusDisable;
             // Retired speculative routing override; restore native A16/A17 policy.
             case SERVER_BAR_APPEARANCE_OWNER:
                 return XposedInterface.Chain::proceed;
