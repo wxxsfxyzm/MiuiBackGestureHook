@@ -59,6 +59,30 @@ public final class MiuiHomePackages {
         return selectPackage(homePackage, isEnabled(pm, MIUI), isEnabled(pm, POCO));
     }
 
+    /**
+     * First Xiaomi launcher build observed hiding the status bar content in Recents through
+     * its own StatusBarManager disable record (8.01.03.1029; 8.01.03.338 does not).
+     */
+    public static final long MIUI_RECENTS_STATUS_HIDING_VERSION = 801031029L;
+
+    static boolean hidesRecentsStatusBar(String packageName, long versionCode) {
+        // Only the MIUI launcher is known to ship this behavior; POCO has no evidence yet.
+        return MIUI.equals(packageName) && versionCode >= MIUI_RECENTS_STATUS_HIDING_VERSION;
+    }
+
+    /** Whether the currently selected launcher hides the status bar in Recents. */
+    public static boolean selectedLauncherHidesRecentsStatusBar(Context context) {
+        String packageName = resolve(context);
+        if (packageName == null) return false;
+        try {
+            long versionCode = context.getPackageManager().getPackageInfo(packageName,
+                    PackageManager.PackageInfoFlags.of(0)).getLongVersionCode();
+            return hidesRecentsStatusBar(packageName, versionCode);
+        } catch (PackageManager.NameNotFoundException missing) {
+            return false;
+        }
+    }
+
     private static boolean isEnabled(PackageManager pm, String packageName) {
         try {
             ApplicationInfo info = pm.getApplicationInfo(packageName,

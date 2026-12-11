@@ -1,13 +1,16 @@
 package dev.codex.miuibackgesturehook.hooks.systemserver;
 
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.IBinder;
+import android.os.SystemClock;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 
 import dev.codex.miuibackgesturehook.hooks.core.MiuiHomePackages;
 import io.github.libxposed.api.XposedInterface;
@@ -63,8 +66,86 @@ final class ServerRecentsStatusRelease {
     private Field recordToken;
     private Field recordPackage;
 
-    ServerRecentsStatusRelease(BiConsumer<String, Throwable> log) {
+    private static final long PREFERENCE_RETRY_MS = 5000L;
+    private final RecentsStatusPreferences preferences;
+    // Selected launcher whose Recents bits are always masked while the opt-in is on.
+    // Written on the service handler while holding the service lock.
+    private volatile String persistentPackage;
+    private volatile long preferenceRetryUptime;
+    private final java.util.concurrent.atomic.AtomicBoolean applyScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    ServerRecentsStatusRelease(BiConsumer<String, Throwable> log,
+                               Supplier<SharedPreferences> preferences) {
         this.log = log;
+        this.preferences = new RecentsStatusPreferences(preferences, enabled -> {
+            try { post(this::applyPersistent); }
+            catch (Throwable failure) { log.accept("Recents status opt-in dispatch failed", failure); }
+        }, log);
+    }
+
+    /**
+     * Schedule connect/apply on the service handler without blocking. Safe while the caller
+     * holds the service lock: it only posts; remote reads run later on the handler.
+     */
+    private void scheduleApply(Object owner) {
+        if (retired || owner == null || handlerField == null) return;
+        if (preferences.connected() && (!preferences.enabled() || persistentPackage != null)) return;
+        if (!applyScheduled.compareAndSet(false, true)) return;
+        try {
+            ((Handler) handlerField.get(owner)).post(() -> {
+                applyScheduled.set(false);
+                if (retired) return;
+                connectPreferences();
+                applyPersistent();
+            });
+        } catch (Throwable failure) {
+            applyScheduled.set(false);
+        }
+    }
+
+    /** Connect the opt-in outside every service lock; retried from later handler work. */
+    void connectPreferences() {
+        if (retired || preferences.connected()) return;
+        long now = SystemClock.uptimeMillis();
+        if (now < preferenceRetryUptime) return;
+        preferenceRetryUptime = now + PREFERENCE_RETRY_MS;
+        preferences.connect();
+    }
+
+    /** Service handler: bind the opt-in to the current selected launcher and re-dispatch. */
+    private void applyPersistent() {
+        try {
+            Object owner = service();
+            if (owner == null) return;
+            String next = null;
+            if (preferences.enabled()) {
+                String home = MiuiHomePackages.resolve((android.content.Context) contextField.get(owner));
+                if (MiuiHomePackages.isKnownPackage(home)) next = home;
+            }
+            synchronized (lockField.get(owner)) {
+                if (retired) return;
+                String previous = persistentPackage;
+                if (next == null ? previous == null : next.equals(previous)) return;
+                persistentPackage = next;
+                redispatchLauncherLocked(owner);
+                log.accept("Recents status bar kept visible=" + (next != null)
+                        + ", launcher=" + (next == null ? previous : next), null);
+            }
+        } catch (Throwable failure) {
+            log.accept("Recents status opt-in update failed", failure);
+        }
+    }
+
+    /** Recompute the merged state through each launcher record's own unchanged request. */
+    private void redispatchLauncherLocked(Object owner) throws ReflectiveOperationException {
+        int user = currentUserField.getInt(owner);
+        for (Object record : new java.util.ArrayList<>((List<?>) recordsField.get(owner))) {
+            if (recordUser.getInt(record) == user
+                    && MiuiHomePackages.isKnownPackage((String) recordPackage.get(record))) {
+                reapply(owner, record);
+            }
+        }
     }
 
     /** Pure direction decision from the native call and its committed visibility fields. */
@@ -152,21 +233,30 @@ final class ServerRecentsStatusRelease {
     Object gather(XposedInterface.Chain chain) throws Throwable {
         Object owner = chain.getThisObject();
         if (service == null && serviceClass != null && owner.getClass() == serviceClass) service = owner;
+        if (ready) scheduleApply(owner);
         Object current = masked;
-        if (current == null || !ready || ((Integer) chain.getArg(1)) != 1) return chain.proceed();
+        String keep = persistentPackage;
+        if ((current == null && keep == null) || !ready || ((Integer) chain.getArg(1)) != 1) {
+            return chain.proceed();
+        }
         int userId = (Integer) chain.getArg(0);
         List<?> records = (List<?>) recordsField.get(owner);
-        boolean present = false;
+        if (current != null) {
+            boolean present = false;
+            for (Object record : records) present |= record == current;
+            if (!present || (recordWhat1.getInt(current) & RECENTS_FLAGS) == 0) {
+                masked = null;
+                current = null;
+                if (keep == null) return chain.proceed();
+            }
+        }
         int result = 0;
         for (Object record : records) {
-            if (record == current) present = true;
             if (recordUser.getInt(record) != userId) continue;
             int what = recordWhat1.getInt(record);
-            result |= record == current ? masked(what) : what;
-        }
-        if (!present || (recordWhat1.getInt(current) & RECENTS_FLAGS) == 0) {
-            masked = null;
-            return chain.proceed();
+            boolean maskRecord = record == current
+                    || (keep != null && keep.equals(recordPackage.get(record)));
+            result |= maskRecord ? masked(what) : what;
         }
         return result;
     }
@@ -197,6 +287,13 @@ final class ServerRecentsStatusRelease {
     void onStatusBarTarget(Object controller, Object[] args) {
         if (!ready || retired || args == null || args.length < 2) return;
         try {
+            if (persistentPackage != null || preferences.enabled()) {
+                // The Home bar already shows its content in Recents: keep Xiaomi's native
+                // crossfade, and refresh the launcher binding in case the default changed.
+                armed = null;
+                post(this::applyPersistent);
+                return;
+            }
             int direction = direction((Float) args[0], (Float) args[1],
                     (Boolean) ServerBarWindowBridge.read(controller, "mLastHomeBarVisible"),
                     (Boolean) ServerBarWindowBridge.read(controller, "mLastAppBarVisible"));
@@ -278,7 +375,9 @@ final class ServerRecentsStatusRelease {
         if (owner == null) return;
         ((Handler) handlerField.get(owner)).post(() -> {
             try {
-                if (!retired) action.run();
+                if (retired) return;
+                connectPreferences();
+                action.run();
             } catch (Throwable failure) {
                 log.accept("Recents status release failed; native timing kept", failure);
             }
@@ -352,15 +451,21 @@ final class ServerRecentsStatusRelease {
     void retire() {
         retired = true;
         armed = null;
-        if (masked == null) return;
+        preferences.close();
+        if (masked == null && persistentPackage == null) return;
         try {
             Object owner = service();
             if (owner == null) return;
             synchronized (lockField.get(owner)) {
                 restoreLocked(owner, "retired");
+                if (persistentPackage != null) {
+                    persistentPackage = null;
+                    redispatchLauncherLocked(owner);
+                }
             }
         } catch (Throwable failure) {
             masked = null;
+            persistentPackage = null;
             log.accept("Recents status release retirement failed", failure);
         }
     }

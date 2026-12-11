@@ -9,6 +9,16 @@ import static org.junit.Assert.assertTrue;
 
 public class MiuiHomePackagesTest {
     @Test
+    public void recentsStatusHidingStartsWithLauncher1029() {
+        assertFalse(MiuiHomePackages.hidesRecentsStatusBar(MiuiHomePackages.MIUI, 801030338L));
+        assertFalse(MiuiHomePackages.hidesRecentsStatusBar(MiuiHomePackages.MIUI, 801031028L));
+        assertTrue(MiuiHomePackages.hidesRecentsStatusBar(MiuiHomePackages.MIUI, 801031029L));
+        assertTrue(MiuiHomePackages.hidesRecentsStatusBar(MiuiHomePackages.MIUI, 801040001L));
+        assertFalse(MiuiHomePackages.hidesRecentsStatusBar(MiuiHomePackages.POCO, 900000000L));
+        assertFalse(MiuiHomePackages.hidesRecentsStatusBar(null, 900000000L));
+    }
+
+    @Test
     public void bothMiuiAndPocoAreKnownPackages() {
         assertTrue(MiuiHomePackages.isKnownPackage(MiuiHomePackages.MIUI));
         assertTrue(MiuiHomePackages.isKnownPackage(MiuiHomePackages.POCO));

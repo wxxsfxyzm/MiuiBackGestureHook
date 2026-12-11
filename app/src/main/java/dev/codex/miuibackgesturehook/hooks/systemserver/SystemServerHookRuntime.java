@@ -67,7 +67,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             new ServerRecentsStatusRelease((message, failure) -> {
                 if (failure == null) moduleLog(Log.INFO, TAG, message);
                 else moduleLog(Log.WARN, TAG, message, failure);
-            });
+            }, this::modulePreferences);
     private final AtomicInteger serverNavigationPolicyEpoch = new AtomicInteger();
     protected static final String SERVER_BAR_BRIDGE_READY = "server_bar_window_bridge_ready";
     protected static final String SERVER_BAR_FEATURE = "server_bar_owned_multi_status";
@@ -400,6 +400,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
     private void hookRecentsStatusRelease(ClassLoader loader, Set<String> present) {
         try {
             recentsStatusRelease.resolve(loader, this::deoptimize);
+            recentsStatusRelease.connectPreferences();
             if (!present.contains(SERVER_RECENTS_STATUS_GATHER))
                 recordHookHandle(hook(recentsStatusRelease.gatherMethod())
                         .setId(SERVER_RECENTS_STATUS_GATHER).intercept(this::gatherRecentsStatusDisable));

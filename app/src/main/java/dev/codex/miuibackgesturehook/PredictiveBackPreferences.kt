@@ -61,6 +61,8 @@ object PredictiveBackPreferences {
     /** Restore the native App/Home status-bar following pipeline on Android 17. */
     const val KEY_RESTORE_STATUS_BAR_FOLLOW = "restore_status_bar_follow"
     const val DEFAULT_RESTORE_STATUS_BAR_FOLLOW = true
+    const val KEY_RECENTS_SHOW_STATUS_BAR = "recents_show_status_bar"
+    const val DEFAULT_RECENTS_SHOW_STATUS_BAR = false
 
     /** The vertical size of both Xiaomi side trigger areas, expressed as a percentage. */
     const val KEY_GESTURE_TRIGGER_HEIGHT_PERCENT = "gesture_trigger_height_percent"

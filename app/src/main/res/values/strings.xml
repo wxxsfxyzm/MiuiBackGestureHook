@@ -3,6 +3,8 @@
     <string name="gesture_handle_group_title">Bottom gesture handle</string>
     <string name="status_bar_group_title">Status bar</string>
     <string name="restore_status_bar_follow_title">Restore status bar following</string>
+    <string name="recents_show_status_bar_title">Show status bar in Recents</string>
+    <string name="recents_show_status_bar_summary">Keep the status bar visible in Recents instead of letting the launcher hide it</string>
     <string name="restore_status_bar_follow_summary">Restore the removed status bar following behavior</string>
     <string name="app_name" translatable="false">Miui Back Gesture Hook</string>
     <string name="module_description" translatable="false">Hooks Xiaomi back gesture behavior with LSPosed API 102.</string>

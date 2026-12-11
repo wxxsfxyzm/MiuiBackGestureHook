@@ -55,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +69,7 @@ import dev.codex.miuibackgesturehook.NativeHookStatusProtocol
 import dev.codex.miuibackgesturehook.NativeHookStatusUiState
 import dev.codex.miuibackgesturehook.PredictiveBackPreferences
 import dev.codex.miuibackgesturehook.R
+import dev.codex.miuibackgesturehook.hooks.core.MiuiHomePackages
 import dev.codex.miuibackgesturehook.util.miuixTopBarScroll
 import dev.codex.miuibackgesturehook.util.rememberMiuixBlurBackdrop
 import io.github.libxposed.service.XposedService
@@ -570,6 +572,20 @@ private fun PredictiveBackSettingsScreen(
     var confirmedRestoreStatusBarFollow by remember {
         mutableStateOf(PredictiveBackPreferences.DEFAULT_RESTORE_STATUS_BAR_FOLLOW)
     }
+    var recentsShowStatusBar by remember {
+        mutableStateOf(PredictiveBackPreferences.DEFAULT_RECENTS_SHOW_STATUS_BAR)
+    }
+    var confirmedRecentsShowStatusBar by remember {
+        mutableStateOf(PredictiveBackPreferences.DEFAULT_RECENTS_SHOW_STATUS_BAR)
+    }
+    val settingsContext = LocalContext.current
+    val launcherHidesRecentsStatusBar = remember(settingsContext) {
+        try {
+            MiuiHomePackages.selectedLauncherHidesRecentsStatusBar(settingsContext)
+        } catch (_: Throwable) {
+            false
+        }
+    }
     val writeMutex = remember(preferences) { Mutex() }
     val lazyListState = rememberLazyListState()
     val isContentScrolled by remember(lazyListState) {
@@ -608,6 +624,8 @@ private fun PredictiveBackSettingsScreen(
         restoreStatusBarFollow = PredictiveBackPreferences.DEFAULT_RESTORE_STATUS_BAR_FOLLOW
         confirmedRestoreStatusBarFollow =
             PredictiveBackPreferences.DEFAULT_RESTORE_STATUS_BAR_FOLLOW
+        recentsShowStatusBar = PredictiveBackPreferences.DEFAULT_RECENTS_SHOW_STATUS_BAR
+        confirmedRecentsShowStatusBar = PredictiveBackPreferences.DEFAULT_RECENTS_SHOW_STATUS_BAR
         if (!serviceStateObserved) {
             configurationLoading = true
             return@LaunchedEffect
@@ -689,6 +707,10 @@ private fun PredictiveBackSettingsScreen(
                         PredictiveBackPreferences.KEY_RETURN_HOME_ICON_PREVIEW,
                         PredictiveBackPreferences.DEFAULT_RETURN_HOME_ICON_PREVIEW,
                     ),
+                    remotePreferences.getBoolean(
+                        PredictiveBackPreferences.KEY_RECENTS_SHOW_STATUS_BAR,
+                        PredictiveBackPreferences.DEFAULT_RECENTS_SHOW_STATUS_BAR,
+                    ),
                 )
                 Triple(remotePreferences, flags, hapticEffect)
             }
@@ -713,6 +735,8 @@ private fun PredictiveBackSettingsScreen(
             confirmedRestoreStatusBarFollow = loaded.second[7]
             returnHomeIconPreview = loaded.second[8]
             confirmedReturnHomeIconPreview = loaded.second[8]
+            recentsShowStatusBar = loaded.second[9]
+            confirmedRecentsShowStatusBar = loaded.second[9]
         } catch (_: Throwable) {
             configurationError = configurationErrorMessage
         } finally {
@@ -897,6 +921,15 @@ private fun PredictiveBackSettingsScreen(
             { confirmedRestoreStatusBarFollow = it },
         )
     }
+    val persistRecentsShowStatusBar: (Boolean) -> Unit = { requestedEnabled ->
+        persistBooleanPreference(
+            PredictiveBackPreferences.KEY_RECENTS_SHOW_STATUS_BAR,
+            requestedEnabled,
+            { recentsShowStatusBar = it },
+            { confirmedRecentsShowStatusBar },
+            { confirmedRecentsShowStatusBar = it },
+        )
+    }
     val statusMessage = when {
         configurationLoading -> SettingsStatusCardMessage(
             text = serviceLoadingMessage,
@@ -1028,6 +1061,9 @@ private fun PredictiveBackSettingsScreen(
                             enabled = restoreStatusBarFollow,
                             configurationEnabled = configurationEnabled,
                             onToggle = persistRestoreStatusBarFollow,
+                            showRecentsStatusBarOption = launcherHidesRecentsStatusBar,
+                            recentsShowStatusBar = recentsShowStatusBar,
+                            onRecentsShowStatusBarToggle = persistRecentsShowStatusBar,
                             modifier = Modifier
                                 .padding(horizontal = 12.dp)
                                 .padding(bottom = 12.dp),
@@ -1241,6 +1277,9 @@ private fun StatusBarGroupCard(
     enabled: Boolean,
     configurationEnabled: Boolean,
     onToggle: (Boolean) -> Unit,
+    showRecentsStatusBarOption: Boolean,
+    recentsShowStatusBar: Boolean,
+    onRecentsShowStatusBarToggle: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Card(
@@ -1254,6 +1293,16 @@ private fun StatusBarGroupCard(
             enabled = configurationEnabled,
             onCheckedChange = onToggle,
         )
+        // Only launchers that hide the status bar in Recents have anything to keep.
+        if (showRecentsStatusBarOption) {
+            SwitchPreference(
+                title = stringResource(R.string.recents_show_status_bar_title),
+                summary = stringResource(R.string.recents_show_status_bar_summary),
+                checked = recentsShowStatusBar,
+                enabled = configurationEnabled,
+                onCheckedChange = onRecentsShowStatusBarToggle,
+            )
+        }
     }
 }
 

@@ -3,6 +3,8 @@
     <string name="gesture_handle_group_title">底部手势提示线</string>
     <string name="status_bar_group_title">状态栏</string>
     <string name="restore_status_bar_follow_title">恢复状态栏跟随</string>
+    <string name="recents_show_status_bar_title">最近任务界面显示状态栏</string>
+    <string name="recents_show_status_bar_summary">在最近任务中保留状态栏，不由桌面隐藏</string>
     <string name="restore_status_bar_follow_summary">恢复被移除的状态栏跟随行为</string>
     <string name="predictive_back_title">返回手势管理</string>
     <string name="predictive_back_apps_title">选择应用</string>

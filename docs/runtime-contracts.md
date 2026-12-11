@@ -165,6 +165,10 @@ component, so launcher-owned settings do not become idle Home by package-name in
   App bar from the start of the card; the record itself is never edited. Any launcher request,
   a Home-bar target, record removal or hot reload ends the override and mask. Ambiguity keeps
   Xiaomi's timing.
+- The optional "show status bar in Recents" opt-in (default off; unreadable preferences grant
+  nothing) masks those Recents bits of the selected launcher's record for as long as it is on,
+  and skips the Home-bar override so Xiaomi's native crossfade stays intact. The settings UI
+  offers it only on Android 17 with a selected MIUI launcher at 8.01.03.1029 or newer.
 - Status-bar follow retries a missed startup after the native Home binder completes binding.
   Recovery runs on the View owner, revalidates the exact current Home binder/injector/View,
   and respects preference/reload generations and existing App-window retirement. It never
