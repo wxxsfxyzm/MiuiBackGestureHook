@@ -381,14 +381,15 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             if (bridge != null)
                 bridge.recordDecision(chain.getThisObject(), operation, "before", chain.getArgs());
             Object result;
-            if (operation.equals("updateHomeBarAlpha") && bridge != null && bridge.animationEnabled()
+            Float homeAlpha = operation.equals("updateHomeBarAlpha") && bridge != null
+                    && bridge.animationEnabled()
                     && serverBarFrameController.get() == chain.getThisObject()
                     && chain.getArgs().size() == 3 && chain.getArg(1) instanceof Float
-                    && recentsStatusRelease.overridesHomeAlpha(chain.getThisObject())) {
-                result = chain.proceed(new Object[]{chain.getArg(0), 0f, chain.getArg(2)});
-            } else {
-                result = chain.proceed();
-            }
+                    ? recentsStatusRelease.homeAlphaOverride(chain.getThisObject(),
+                            (Float) chain.getArg(1))
+                    : null;
+            result = homeAlpha == null ? chain.proceed()
+                    : chain.proceed(new Object[]{chain.getArg(0), homeAlpha, chain.getArg(2)});
             if (bridge != null)
                 bridge.recordDecision(chain.getThisObject(), operation, "after", chain.getArgs());
             if (bridge != null && bridge.animationEnabled() && operation.equals("animateStatusBarTo"))

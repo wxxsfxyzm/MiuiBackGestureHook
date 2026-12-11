@@ -325,15 +325,45 @@ final class ServerRecentsStatusRelease {
         }
     }
 
+    /** Native Home alpha below which the Home bar stays hidden while the launcher hides. */
+    static final float HIDDEN_HOME_FADE_START = 0.6f;
+
     /**
-     * Native frame path only: whether this frame's Home-bar alpha write is replaced by 0.
-     * The native Folme state is untouched; only the container Surface write changes.
+     * Native frame path only: the Home-bar container alpha to write instead of the native
+     * value, or null to keep it. The native Folme state is untouched.
+     *
+     * <ul>
+     * <li>Recents-to-App reveal: 0, so revealed content shows only on the App bar.</li>
+     * <li>Home target while the launcher hides Recents content: the Home bar has nothing
+     *     to show, but SystemUI animates that content out. A fast gesture makes the
+     *     launcher hide at the same instant the native Home bar starts fading in, which
+     *     exposes the fading content. Defer the fade-in; the final native frame (1) still
+     *     writes 1.</li>
+     * </ul>
      */
-    boolean overridesHomeAlpha(Object controller) {
+    Float homeAlphaOverride(Object controller, float nativeAlpha) {
+        if (retired) return null;
         Arm arm = armed;
-        if (arm == null || arm.controller != controller || retired) return false;
-        arm.overridden = true;
-        return true;
+        if (arm != null && arm.controller == controller) {
+            arm.overridden = true;
+            return 0f;
+        }
+        if (persistentPackage != null || preferences.enabled() || !launcherHiding) return null;
+        try {
+            if (!Boolean.TRUE.equals(ServerBarWindowBridge.read(controller, "mLastHomeBarVisible"))
+                    || Boolean.TRUE.equals(ServerBarWindowBridge.read(controller, "mLastAppBarVisible"))) {
+                return null;
+            }
+        } catch (ReflectiveOperationException failure) {
+            return null;
+        }
+        return deferredHomeAlpha(nativeAlpha);
+    }
+
+    static float deferredHomeAlpha(float nativeAlpha) {
+        if (nativeAlpha <= HIDDEN_HOME_FADE_START) return 0f;
+        if (nativeAlpha >= 1f) return 1f;
+        return (nativeAlpha - HIDDEN_HOME_FADE_START) / (1f - HIDDEN_HOME_FADE_START);
     }
 
     /** Called after each native bar-follow frame (its transaction applied) on the bar owner thread. */

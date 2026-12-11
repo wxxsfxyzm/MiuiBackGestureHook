@@ -165,6 +165,10 @@ component, so launcher-owned settings do not become idle Home by package-name in
   App bar from the start of the card; the record itself is never edited. Any launcher request,
   a Home-bar target, record removal or hot reload ends the override and mask. Ambiguity keeps
   Xiaomi's timing.
+- While the launcher hides Recents content and the native follow targets the Home bar, that
+  bar has nothing to show, but SystemUI animates the content out; a fast gesture makes the
+  launcher hide just as the Home bar fades in. Native frame writes of the Home container
+  alpha then stay 0 up to native 0.6 and map 0.6..1 onto 0..1, so the final frame is opaque.
 - The optional "show status bar in Recents" opt-in (default off; unreadable preferences grant
   nothing) masks those Recents bits of the selected launcher's record for as long as it is on,
   and skips the Home-bar override so Xiaomi's native crossfade stays intact. The settings UI

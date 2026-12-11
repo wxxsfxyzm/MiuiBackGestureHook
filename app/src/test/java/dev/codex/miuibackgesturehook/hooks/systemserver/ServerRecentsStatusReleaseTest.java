@@ -42,6 +42,14 @@ public class ServerRecentsStatusReleaseTest {
     }
 
     @Test
+    public void hiddenHomeFadeInIsDeferredButEndsOpaque() {
+        assertEquals(0f, ServerRecentsStatusRelease.deferredHomeAlpha(0f), 0f);
+        assertEquals(0f, ServerRecentsStatusRelease.deferredHomeAlpha(0.6f), 0f);
+        assertEquals(0.5f, ServerRecentsStatusRelease.deferredHomeAlpha(0.8f), 1e-6f);
+        assertEquals(1f, ServerRecentsStatusRelease.deferredHomeAlpha(1f), 0f);
+    }
+
+    @Test
     public void maskKeepsUnrelatedLauncherFlags() {
         int expand = 0x00010000;
         assertEquals(expand, ServerRecentsStatusRelease.masked(ServerRecentsStatusRelease.RECENTS_FLAGS | expand));
