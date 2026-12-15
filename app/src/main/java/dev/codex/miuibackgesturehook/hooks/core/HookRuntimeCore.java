@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Rect;
 import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
 import android.os.SystemClock;
 import android.util.Log;
@@ -36,8 +35,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 import dev.codex.miuibackgesturehook.BuildConfig;
-import dev.codex.miuibackgesturehook.PredictiveBackPreferences;
 import dev.codex.miuibackgesturehook.NativeHookStatusProtocol;
+import dev.codex.miuibackgesturehook.PredictiveBackPreferences;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
@@ -574,17 +573,17 @@ public abstract class HookRuntimeCore extends XposedModule {
     private volatile SharedPreferences modulePreferences;
     private final SharedPreferences.OnSharedPreferenceChangeListener
             moduleLoggingPreferenceListener = (preferences, key) -> {
-                if (!PredictiveBackPreferences.KEY_MODULE_LOGGING.equals(key)) {
-                    return;
-                }
-                try {
-                    moduleLoggingEnabled = preferences.getBoolean(
-                            PredictiveBackPreferences.KEY_MODULE_LOGGING,
-                            PredictiveBackPreferences.DEFAULT_MODULE_LOGGING);
-                } catch (Throwable ignored) {
-                    // Keep the last known logging policy when the remote preference is unreadable.
-                }
-            };
+        if (!PredictiveBackPreferences.KEY_MODULE_LOGGING.equals(key)) {
+            return;
+        }
+        try {
+            moduleLoggingEnabled = preferences.getBoolean(
+                    PredictiveBackPreferences.KEY_MODULE_LOGGING,
+                    PredictiveBackPreferences.DEFAULT_MODULE_LOGGING);
+        } catch (Throwable ignored) {
+            // Keep the last known logging policy when the remote preference is unreadable.
+        }
+    };
     protected String processName;
     private volatile String resolvedMiuiHomePackage;
 
@@ -624,6 +623,7 @@ public abstract class HookRuntimeCore extends XposedModule {
     protected static boolean isMiuiHomeProcess(String candidate) {
         return MiuiHomePackages.isLauncherProcess(candidate);
     }
+
     protected boolean nativePluginDiagnosticsLogged;
     protected boolean headlessSysUiStateLogged;
     protected volatile Field defaultTransitionAnimationsField;
@@ -1156,7 +1156,9 @@ public abstract class HookRuntimeCore extends XposedModule {
         }
     }
 
-    /** Keeps the last logging policy; only the retiring generation's callback is removed. */
+    /**
+     * Keeps the last logging policy; only the retiring generation's callback is removed.
+     */
     protected final synchronized void releaseModuleLoggingPreferenceListener() {
         SharedPreferences preferences = moduleLoggingPreferences;
         moduleLoggingPreferences = null;
@@ -1458,7 +1460,9 @@ public abstract class HookRuntimeCore extends XposedModule {
         }
     }
 
-    /** Android 17 SystemUI installs its own RETURN_TO_HOME preview runner (report 028). */
+    /**
+     * Android 17 SystemUI installs its own RETURN_TO_HOME preview runner (report 028).
+     */
     protected boolean ensureReturnHomePreviewRunner(Object definitions, Object crossTask) {
         return false;
     }

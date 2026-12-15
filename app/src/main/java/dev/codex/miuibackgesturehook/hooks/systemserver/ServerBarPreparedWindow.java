@@ -5,9 +5,12 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.RemoteException;
 import android.view.SurfaceControl;
+
 import java.util.concurrent.Executor;
 
-/** Prepared-window lease: no animation ownership until its explicit activation stage. */
+/**
+ * Prepared-window lease: no animation ownership until its explicit activation stage.
+ */
 final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer {
     final Object controller;
     final Object appWindow;
@@ -23,7 +26,7 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
     final int uid;
     private final ServerBarFollowLifecycle lifecycle;
     private final Runnable acknowledge;
-    private final IBinder.DeathRecipient died = () -> ownerPostRetire();
+    private final IBinder.DeathRecipient died = this::ownerPostRetire;
     private boolean linked;
     boolean begun;
     private ServerBarSurfaceRestorer nativeRestorer;
@@ -34,8 +37,8 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
     private int originalVisibilityPolicy;
 
     ServerBarPreparedWindow(Object controller, Object appWindow, Object homeWindow, Object globalLock,
-            Handler owner, IBinder client, String generation, int uid,
-            ServerBarFollowLifecycle lifecycle, Runnable acknowledge) throws ReflectiveOperationException {
+                            Handler owner, IBinder client, String generation, int uid,
+                            ServerBarFollowLifecycle lifecycle, Runnable acknowledge) throws ReflectiveOperationException {
         this.controller = controller;
         this.appWindow = appWindow;
         this.homeWindow = homeWindow;
@@ -47,7 +50,8 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
         this.lifecycle = lifecycle;
         this.acknowledge = acknowledge;
         requireOwner();
-        if (!Thread.holdsLock(globalLock)) throw new IllegalStateException("Prepared bar capture requires WMS lock");
+        if (!Thread.holdsLock(globalLock))
+            throw new IllegalStateException("Prepared bar capture requires WMS lock");
         appToken = ServerBarWindowBridge.read(appWindow, "mToken");
         homeToken = ServerBarWindowBridge.read(homeWindow, "mToken");
         appSurface = (SurfaceControl) ServerBarWindowBridge.call(appToken, "getSurfaceControl");
@@ -55,24 +59,43 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
         verify();
     }
 
-    Executor executor() { return task -> {
-        if (!owner.post(task)) throw new IllegalStateException("Native bar owner rejected lease work");
-    }; }
+    Executor executor() {
+        return task -> {
+            if (!owner.post(task))
+                throw new IllegalStateException("Native bar owner rejected lease work");
+        };
+    }
 
     void begin() throws RemoteException {
         requireOwner();
         client.linkToDeath(died, 0);
         linked = true;
-        try { lifecycle.begin(controller, executor(), this); begun = true; }
-        catch (RuntimeException failure) { unlink(); throw failure; }
+        try {
+            lifecycle.begin(controller, executor(), this);
+            begun = true;
+        } catch (RuntimeException failure) {
+            unlink();
+            throw failure;
+        }
     }
 
-    void retire() { requireOwner(); enabled = false; retiring = true; if (begun) lifecycle.retire(controller); }
-    void verifyCurrent() throws ReflectiveOperationException { synchronized (globalLock) { verify(); } }
+    void retire() {
+        requireOwner();
+        enabled = false;
+        retiring = true;
+        if (begun) lifecycle.retire(controller);
+    }
+
+    void verifyCurrent() throws ReflectiveOperationException {
+        synchronized (globalLock) {
+            verify();
+        }
+    }
 
     void arm(Runnable committed) throws ReflectiveOperationException {
         requireOwner();
-        if (!begun || retiring || nativeRestorer != null) throw new IllegalStateException("Bar lease cannot arm");
+        if (!begun || retiring || nativeRestorer != null)
+            throw new IllegalStateException("Bar lease cannot arm");
         synchronized (globalLock) {
             verify();
             // Native first-transition initialization: fill its own WindowToken
@@ -93,7 +116,8 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
 
     void activate() throws ReflectiveOperationException {
         requireOwner();
-        if (!begun || retiring || enabled || nativeRestorer == null) throw new IllegalStateException("Bar lease not armed");
+        if (!begun || retiring || enabled || nativeRestorer == null)
+            throw new IllegalStateException("Bar lease not armed");
         synchronized (globalLock) {
             verify();
             if ((Boolean) ServerBarWindowBridge.call(controller, "isInSplitScreen"))
@@ -114,9 +138,13 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
             ServerBarWindowBridge.call(policy, "updateSystemBarAttributes");
         }
     }
-    private void ownerPostRetire() { owner.post(this::retire); }
 
-    @Override public void restore(Runnable committed) throws Exception {
+    private void ownerPostRetire() {
+        owner.post(this::retire);
+    }
+
+    @Override
+    public void restore(Runnable committed) throws Exception {
         requireOwner();
         if (nativeRestorer != null) {
             synchronized (globalLock) {
@@ -163,10 +191,18 @@ final class ServerBarPreparedWindow implements ServerBarFollowLifecycle.Restorer
         });
     }
 
-    private void unlink() { if (linked) { client.unlinkToDeath(died, 0); linked = false; } }
-    private void requireOwner() {
-        if (owner == null || Looper.myLooper() != owner.getLooper()) throw new IllegalStateException("Wrong bar owner");
+    private void unlink() {
+        if (linked) {
+            client.unlinkToDeath(died, 0);
+            linked = false;
+        }
     }
+
+    private void requireOwner() {
+        if (owner == null || Looper.myLooper() != owner.getLooper())
+            throw new IllegalStateException("Wrong bar owner");
+    }
+
     private void verify() throws ReflectiveOperationException {
         if (ServerBarWindowBridge.call(controller, "getAppTaskBar") != appWindow
                 || ServerBarWindowBridge.call(controller, "getHomeTaskBar") != homeWindow
