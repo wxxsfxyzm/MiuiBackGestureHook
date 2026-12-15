@@ -49,6 +49,23 @@ public final class GoogleAppRuntime {
         return sourceDir;
     }
 
+    /**
+     * The app's own loader. A hot-reload loader taken from an old hook's declaring class can be
+     * the boot loader (for the framework hasSystemFeature hook), which cannot load Google classes.
+     */
+    public ClassLoader resolveClassLoader(ClassLoader fallback) {
+        try {
+            Object app = ActivityThread.currentApplication();
+            if (app instanceof Context) {
+                ClassLoader loader = ((Context) app).getClassLoader();
+                if (loader != null) return loader;
+            }
+        } catch (Throwable throwable) {
+            host.log(Log.WARN, "Could not recover Google App class loader", throwable);
+        }
+        return fallback;
+    }
+
     public void install(ClassLoader loader, String apk, Set<String> ids) {
         sourceDir = apk;
         liveTranslate.installSystemFeatureHook(loader, ids);

@@ -40,8 +40,9 @@ final class GoogleAppLensRuntime {
     GoogleAppLensRuntime(GoogleAppRuntime.Host host) { this.host = host; }
 
     boolean needsResolution(Set<String> ids) {
-        return targets == null || !ids.contains(THUMBNAIL)
-                || !ids.contains(ELIGIBILITY) || !ids.contains(HINT);
+        Targets t = targets;
+        return t == null || !ids.contains(THUMBNAIL)
+                || !ids.contains(ELIGIBILITY) || (t.constructor != null && !ids.contains(HINT));
     }
 
     XposedInterface.Hooker replacement(String id) {
@@ -69,11 +70,12 @@ final class GoogleAppLensRuntime {
         if (resolved != null) {
             targets = resolved;
             deoptimizeWithCallers(resolved.eligibilityData, loader);
-            deoptimizeWithCallers(resolved.constructorData, loader);
+            if (resolved.constructorData != null) deoptimizeWithCallers(resolved.constructorData, loader);
             if (!ids.contains(ELIGIBILITY)) host.install(resolved.eligibility, ELIGIBILITY, this::allowOmniEligibility);
-            if (!ids.contains(HINT)) host.install(resolved.constructor, HINT, this::enableNativeHint);
+            if (resolved.constructor != null && !ids.contains(HINT))
+                host.install(resolved.constructor, HINT, this::enableNativeHint);
             host.log(Log.INFO, "Resolved Ask Screen bridge, eligibility=" + resolved.eligibility
-                    + ", hint=" + resolved.hint + ", model=" + resolved.constructor.getDeclaringClass().getName());
+                    + ", hint=" + resolved.hint + ", model=" + resolved.model.getName());
         } else {
             host.log(Log.WARN, "Ask Screen bridge missing or ambiguous; preserving native eligibility");
         }
@@ -91,6 +93,7 @@ final class GoogleAppLensRuntime {
                 markers.put(candidate.getDescriptor(), candidate);
             }
         }
+        if (markers.isEmpty()) return resolveHintlessTargets(loader, bridge, thumbnail);
         if (markers.size() != 1) {
             host.log(Log.WARN, "Ask Screen hint marker matches=" + markers.size());
             return null;
@@ -158,7 +161,7 @@ final class GoogleAppLensRuntime {
                         if (constructors.size() != 1) continue;
                         Targets t = new Targets(gate, constructors.get(0), hint.getFieldInstance(loader),
                                 modelOwner.getFieldInstance(loader), entryOwner.getFieldInstance(loader),
-                                entry.getMethodInstance(loader), loader);
+                                entry.getMethodInstance(loader), hint.getFieldInstance(loader).getDeclaringClass(), loader);
                         if (Modifier.isStatic(t.eligibility.getModifiers())
                                 || Modifier.isStatic(t.hint.getModifiers())
                                 || Modifier.isStatic(t.modelCoordinator.getModifiers())
@@ -171,6 +174,71 @@ final class GoogleAppLensRuntime {
         host.log(Log.INFO, "Ask Screen resolver: accessors=" + accessors + ", hints=" + hints
                 + ", readers=" + readers + ", gates=" + gates + ", omniTests=" + entries
                 + ", targets=" + matches.size());
+        return matches.size() == 1 ? matches.values().iterator().next() : null;
+    }
+
+    /**
+     * Google 17.84 removed the enableAimCsbHintText flag (and with it the diagnostic used as the
+     * anchor above): the model's hint method now consults only the OMNI eligibility gate. Resolve
+     * that gate from the coordinator shared with the thumbnail owner, through its unique OMNI
+     * entry test, and require a model caller that owns the SearchBoxView and that coordinator.
+     */
+    private Targets resolveHintlessTargets(ClassLoader loader, DexKitBridge bridge, Method thumbnail)
+            throws Throwable {
+        Map<String, Targets> matches = new LinkedHashMap<>();
+        int coordinators = 0, gates = 0, models = 0;
+        Set<Class<?>> seen = new java.util.HashSet<>();
+        for (Field held : thumbnail.getDeclaringClass().getDeclaredFields()) {
+            Class<?> coordinator = held.getType();
+            if (Modifier.isStatic(held.getModifiers()) || coordinator.isPrimitive()
+                    || coordinator.isArray() || !seen.add(coordinator)) continue;
+            coordinators++;
+            for (MethodData gate : bridge.findMethod(FindMethod.create().matcher(MethodMatcher.create()
+                    .declaredClass(coordinator.getName()).paramCount(0).returnType("boolean")))) {
+                if (!gate.isMethod() || gate.getInvokes().size() != 1 || gate.getUsingFields().size() != 2) continue;
+                MethodData entry = gate.getInvokes().get(0);
+                if (!isOmniEntryTest(entry, loader)) continue;
+                FieldData cached = null, entryOwner = null;
+                for (UsingFieldData use : gate.getUsingFields()) {
+                    FieldData f = use.getField();
+                    if (!use.getUsingType().isRead() || !f.getDeclaredClassName().equals(gate.getDeclaredClassName())) continue;
+                    if ("boolean".equals(f.getTypeName())) cached = f;
+                    else if (f.getTypeName().equals(entry.getDeclaredClassName())) entryOwner = f;
+                }
+                if (cached == null || entryOwner == null) continue;
+                gates++;
+                for (MethodData reader : gate.getCallers()) {
+                    if (!reader.isMethod() || reader.getParamCount() != 0
+                            || !"void".equals(reader.getReturnTypeName())) continue;
+                    Class<?> model = reader.getClassInstance(loader);
+                    boolean ownsSearchBox = false;
+                    for (Method m : model.getDeclaredMethods()) {
+                        if (!Modifier.isStatic(m.getModifiers()) && m.getParameterCount() == 0
+                                && "com.google.android.libraries.lens.view.searchbox.SearchBoxView"
+                                .equals(m.getReturnType().getName())) ownsSearchBox = true;
+                    }
+                    if (!ownsSearchBox) continue;
+                    FieldData modelOwner = null;
+                    for (UsingFieldData use : reader.getUsingFields()) {
+                        FieldData f = use.getField();
+                        if (f.getDeclaredClassName().equals(reader.getDeclaredClassName())
+                                && f.getTypeName().equals(gate.getDeclaredClassName())) {
+                            if (modelOwner != null) { modelOwner = null; break; }
+                            modelOwner = f;
+                        }
+                    }
+                    if (modelOwner == null) continue;
+                    models++;
+                    Targets t = new Targets(gate, null, null, modelOwner.getFieldInstance(loader),
+                            entryOwner.getFieldInstance(loader), entry.getMethodInstance(loader), model, loader);
+                    if (Modifier.isStatic(t.eligibility.getModifiers())
+                            || Modifier.isStatic(t.entryOwner.getModifiers())) continue;
+                    matches.put(gate.getDescriptor(), t);
+                }
+            }
+        }
+        host.log(Log.INFO, "Ask Screen hintless resolver: coordinators=" + coordinators + ", gates=" + gates
+                + ", models=" + models + ", targets=" + matches.size());
         return matches.size() == 1 ? matches.values().iterator().next() : null;
     }
 
@@ -223,7 +291,7 @@ final class GoogleAppLensRuntime {
     private Object enableNativeHint(XposedInterface.Chain chain) throws Throwable {
         Object result = chain.proceed();
         Targets t = targets;
-        if (t == null || !t.constructor.equals(chain.getExecutable()) || !enabled()) return result;
+        if (t == null || t.constructor == null || !t.constructor.equals(chain.getExecutable()) || !enabled()) return result;
         try {
             Object model = chain.getThisObject();
             if (t.isOmni(t.modelCoordinator.get(model)) && !t.hint.getBoolean(model)) t.hint.setBoolean(model, true);
@@ -255,14 +323,19 @@ final class GoogleAppLensRuntime {
     private static final class Targets {
         final MethodData eligibilityData, constructorData;
         final Method eligibility, entry;
+        /** Null when the launcher's Google build no longer has a native hint flag. */
         final Constructor<?> constructor;
         final Field hint, modelCoordinator, entryOwner;
+        final Class<?> model;
         Targets(MethodData gate, MethodData init, Field hint, Field modelCoordinator,
-                Field entryOwner, Method entry, ClassLoader loader) throws Throwable {
+                Field entryOwner, Method entry, Class<?> model, ClassLoader loader) throws Throwable {
             eligibilityData = gate; constructorData = init;
-            eligibility = gate.getMethodInstance(loader); constructor = init.getConstructorInstance(loader);
+            eligibility = gate.getMethodInstance(loader);
+            constructor = init == null ? null : init.getConstructorInstance(loader);
             this.hint = hint; this.modelCoordinator = modelCoordinator; this.entryOwner = entryOwner; this.entry = entry;
-            hint.setAccessible(true); modelCoordinator.setAccessible(true); entryOwner.setAccessible(true); entry.setAccessible(true);
+            this.model = model;
+            if (hint != null) hint.setAccessible(true);
+            modelCoordinator.setAccessible(true); entryOwner.setAccessible(true); entry.setAccessible(true);
         }
         boolean isOmni(Object coordinator) throws ReflectiveOperationException {
             return coordinator != null && Boolean.TRUE.equals(entry.invoke(entryOwner.get(coordinator)));

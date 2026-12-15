@@ -836,8 +836,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
         if ((GOOGLE_APP.equals(processName)
                 || processName.startsWith(GOOGLE_APP + ":"))
                 && hotReloadClassLoader != null) {
-            googleApp.install(
-                    hotReloadClassLoader, googleApp.resolveSourceDir(), oldHookIds);
+            googleApp.install(googleApp.resolveClassLoader(hotReloadClassLoader),
+                    googleApp.resolveSourceDir(), oldHookIds);
         }
         moduleLog(Log.INFO, TAG, "Hot reloaded, build=" + BUILD_MARK
                 + ", process=" + processName
