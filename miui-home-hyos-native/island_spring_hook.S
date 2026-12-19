@@ -25,26 +25,48 @@
     check_class \reg, 62 // double
     .endm
 
-    .global MiuiHomeHyosIslandCacheHook
-    .hidden MiuiHomeHyosIslandCacheHook
-    .type MiuiHomeHyosIslandCacheHook, %function
+    // Only the broadcast writer can publish Bound, under the pose lock.
+    // A superseding handoff can retire either phase without taking it.
+    .macro advance from, to
+    isb
+    mrs x12, cntvct_el0
+    ldr x17, [x5, #64]
+    cmp x12, x17
+    b.hs .Lunlock
+    add x12, x5, #4
+    ldaxr w17, [x12]
+    cmp w17, #\from
+    b.ne .Labort
+    mov w17, #\to
+    stlxr w7, w17, [x12]
+    cbnz w7, .Lunlock
+    .endm
 
-// Replay the last four instructions before SurfaceParamsCache.update.
-// x16 is scratch at the direct call. Pass the saved PC as the route tag.
-MiuiHomeHyosIslandCacheHook:
+    .global MiuiHomeHyosIslandStartHook
+    .hidden MiuiHomeHyosIslandStartHook
+    .type MiuiHomeHyosIslandStartHook, %function
+
+// Every startToTargetRect passes this join, including warm starts that
+// bypass cache sync. Disarm an interrupted invocation even on contention.
+// Replay the displaced loads. The native cache update is left untouched.
+MiuiHomeHyosIslandStartHook:
     bti c
-    ldur d2, [x1, #0xf]
-    fsub d4, d0, d2
-    mov x1, x0
-    mov v0.16b, v4.16b
+    adrp x16, g_island_pose
+    add x16, x16, :lo12:g_island_pose
+    add x16, x16, #56
+    stlr xzr, [x16]
+    ldur x8, [x29, #-8]
+    ldur x0, [x29, #-0x28]
+    ldur x4, [x29, #-0x30]
+    ldur w9, [x8, #7]
     adrp x16, g_island_site
     add x16, x16, :lo12:g_island_site
     ldr x16, [x16, #24]
     b .Lenter
-    .size MiuiHomeHyosIslandCacheHook, .-MiuiHomeHyosIslandCacheHook
+    .size MiuiHomeHyosIslandStartHook, .-MiuiHomeHyosIslandStartHook
 
-// The caller is building a private spring bundle. Update only the four
-// fresh start boxes and this invocation's ignoreStart flag.
+// The caller is building a private spring bundle. Validate it and the
+// current cache before updating either on this mutator.
 MiuiHomeHyosIslandSpringHook:
     bti c
     ldur x0, [x29, #-0x38]
@@ -76,6 +98,7 @@ MiuiHomeHyosIslandSpringHook:
     cbnz w7, .Ldone
     ldr w6, [x5, #4]
     cbz w6, .Lunlock
+    ldr w6, [x5, #20]
     adrp x7, g_dart_state_owner_epoch
     add x7, x7, :lo12:g_dart_state_owner_epoch
     ldar x7, [x7]
@@ -89,24 +112,51 @@ MiuiHomeHyosIslandSpringHook:
     ldr x10, [x7, #24]
     ldr x11, [sp, #160]
     cmp x10, x11
-    b.ne .Lspring
-    // Verify the local cold-start caller before reading its frame.
+    b.ne .Lbuilder
+    ldr w10, [x5, #4]
+    cmp w10, #1 // Bound
+    b.ne .Lunlock
+    ldur w10, [x4, #0x13]
+    cmp w10, w8
+    b.ne .Lunlock
+    ldur x10, [x29, #-0x18]
+    add x11, x22, #0x30 // no running multiSpring
+    cmp w10, w11
+    b.ne .Lunlock
+    ldur w10, [x0, #0x1f]
+    cmp w10, w22
+    b.ne .Lunlock
+    b .Lmatch
+
+.Lbuilder:
+    ldr w10, [x5, #4]
+    cmp w10, #2 // Staged
+    b.ne .Lunlock
     ldr x10, [x7, #32]
     ldr x11, [x29, #8]
     cmp x10, x11
     b.ne .Lunlock
-    ldr x13, [x29]
-    ldur x10, [x13, #-0x30]
-    ldur w10, [x10, #0x13]
-    cmp w10, w8
+    ldr x12, [x29]
+    add x13, x5, #56
+    ldar x10, [x13]
+    cbz x10, .Lunlock
+    cmp x12, x10
     b.ne .Lunlock
-    ldr x10, [x5, #56]
-    cbnz x10, .Lunlock
+    stlr xzr, [x13] // one attempt, including rejection
+    cmp w4, w8
+    b.ne .Lunlock
+    ldur x8, [x29, #-0x30]
+    ldur w8, [x8, #0x1f]
+    cmp w8, w22
+    b.ne .Lunlock
 .Lmatch:
     ldr x8, [x26, #0x78]
     ldr x8, [x8, x9]
     tbz w8, #0, .Lunlock
     cmp w8, w22
+    b.eq .Lunlock
+    ldr x10, [x27, #0x40]
+    cmp w8, w10
     b.eq .Lunlock
     object 8, 8, 35 // RemoteSurfaceController
     ldur w9, [x8, #0x23]
@@ -135,45 +185,27 @@ MiuiHomeHyosIslandSpringHook:
     ldur x9, [x8, #0xf]
     cmp x9, x6
     b.ne .Lunlock
-    fcmp d1, #0.0
-    b.ne .Lunlock
-    fcmp d2, #0.0
-    b.ne .Lunlock
-    fcmp d3, #0.0
-    b.le .Lunlock
-    fcmp d0, #0.0
-    b.le .Lunlock
-    // Update just the four saved FP arguments (height, left, top, width).
-    ldp d1, d2, [x5, #40]
-    fmul d1, d1, d3
-    fmul d2, d2, d0
-    str d1, [sp, #144]
-    str d2, [sp, #96]
-    ldp d1, d2, [x5, #24]
-    fmul d1, d1, d3
-    fmul d2, d2, d0
-    ldr d3, [sp, #144]
-    fmov d0, #0.5
-    fmsub d1, d3, d0, d1
-    ldr d3, [sp, #96]
-    fmsub d2, d3, d0, d2
-    str d1, [sp, #112]
-    str d2, [sp, #128]
-    str x13, [x5, #56]
+    ldr x10, [x7, #24]
+    ldr x11, [sp, #160]
+    cmp x10, x11
+    b.ne .Lspring
+    advance 1, 2
+    add x12, x5, #56
+    stlr x29, [x12]
     b .Lunlock
 
 .Lspring:
-    cmp w4, w8
-    b.ne .Lunlock
-    ldr x12, [x29]
-    ldr x13, [x5, #56]
-    cmp x12, x13
-    b.ne .Lunlock
-    ldur x8, [x29, #-0x30]
-    ldur w8, [x8, #0x1f]
-    cmp w8, w22
-    b.ne .Lunlock
-    str wzr, [x5, #4]
+    // Reacquire the current isolate's cache, never retain a Dart pointer
+    // across a safepoint. Its setter stores width, height, top, left.
+    ldr x13, [x26, #0x78]
+    ldr x12, [x7, #40]
+    ldr x13, [x13, x12]
+    tbz w13, #0, .Lunlock
+    cmp w13, w22
+    b.eq .Lunlock
+    ldr x12, [x27, #0x40]
+    cmp w13, w12
+    b.eq .Lunlock
     check_class 1, 90
     ldur w9, [x1, #0xb]
     cmp w9, #40
@@ -196,6 +228,21 @@ MiuiHomeHyosIslandSpringHook:
     b.le .Lunlock
     fcmp d1, #0.0
     b.le .Lunlock
+    ldur d2, [x13, #7]
+    ldur d3, [x13, #0xf]
+    fcmp d2, d0
+    b.ne .Lunlock
+    fcmp d3, d1
+    b.ne .Lunlock
+    ldur d2, [x13, #0x17]
+    ldur d3, [x13, #0x1f]
+    fcmp d2, #0.0
+    b.ne .Lunlock
+    fcmp d3, #0.0
+    b.ne .Lunlock
+
+    // No branches, calls or safepoints between the first and last store.
+    advance 2, 3
     ldp d2, d3, [x5, #24]
     fmul d2, d2, d0
     fmul d3, d3, d1
@@ -206,9 +253,20 @@ MiuiHomeHyosIslandSpringHook:
     fmul d1, d1, d3
     stur d0, [x10, #7]
     stur d1, [x11, #7]
+    stur d0, [x13, #7]
+    stur d1, [x13, #0xf]
+    fmov d2, #0.5
+    ldur d3, [x8, #7]
+    fmsub d0, d0, d2, d3
+    ldur d3, [x9, #7]
+    fmsub d1, d1, d2, d3
+    stur d1, [x13, #0x17]
+    stur d0, [x13, #0x1f]
     add x17, x22, #0x30
     stur w17, [x0, #0x17]
-    str w6, [x5, #20]
+    b .Lunlock
+.Labort:
+    clrex
 .Lunlock:
     stlr wzr, [x5]
     b .Ldone

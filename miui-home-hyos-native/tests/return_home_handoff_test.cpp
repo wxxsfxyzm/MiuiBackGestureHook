@@ -1,0 +1,53 @@
+#include "../return_home_handoff.h"
+
+#include <cassert>
+#include <cstdio>
+
+using namespace return_home;
+
+int main() {
+    const Record first{true, 7, 1, 100, 10, 20, 300, 600, 42, 0, 1000};
+    Record record{};
+    IslandPose pose{};
+    assert(accept(record, pose, first, 42));
+    pose.lock = 1;
+    // An unrelated island reader must not cost an ordinary icon its start.
+    assert(takeForSfAnim(record, pose, 7, 42, 150).valid);
+    assert(!record.valid && pose.lock == 1);
+    assert(!takeForSfAnim(record, pose, 7, 42, 151).valid);
+    assert(!accept(record, pose, first, 42));
+
+    record = first;
+    record.layer = pose.layer = 9;
+    pose.task = 7;
+    pose.phase = IslandPose::Staged;
+    assert(!takeForSfAnim(record, pose, 7, 42, 152).valid);
+    assert(record.valid && pose.phase == IslandPose::Staged && pose.lock == 1);
+    pose.unlock();
+    assert(takeForSfAnim(record, pose, 7, 42, 153).valid);
+    assert(!record.valid && pose.phase == IslandPose::Retired);
+
+    record = first;
+    record.layer = 9;
+    pose.phase = IslandPose::Applied;
+    assert(!takeForSfAnim(record, pose, 7, 42, 154).valid);
+    assert(!record.valid);
+
+    record = first;
+    pose.lock = 1;
+    pose.phase = IslandPose::Staged;
+    Record next = first;
+    next.sequence++;
+    assert(accept(record, pose, next, 42));
+    assert(pose.phase == IslandPose::Retired && pose.lock == 1);
+    assert(!accept(record, pose, first, 42));
+    assert(record.sequence == 2);
+    pose.phase = IslandPose::Staged;
+    invalidate(record, pose);
+    assert(!record.valid && pose.phase == IslandPose::Retired);
+    assert(!accept(record, pose, next, 43));
+    assert(accept(record, pose, {true, 7, 1, 200, 1, 2, 3, 4, 43, 0, 2000}, 43));
+    assert(!takeForSfAnim(record, pose, 7, 43, 1701).valid);
+    assert(!record.valid);
+    std::puts("return_home_handoff_test passed");
+}

@@ -17,12 +17,16 @@ int main(int argc, char** argv) {
     assert(ResolveIslandSpringSite(image.data(), &site));
     // Independent observations for the captured 1036 arm64 launcher.
     assert(site.offset == 0x18c855c && site.element_pool == 0x2a628 &&
-           site.manager_slot == 0x2e00 && site.cache_offset == 0x18d8cfc &&
-           site.cache_return == 0x18c71d8);
+           site.manager_slot == 0x2e00 && site.cache_slot == 0x4568 &&
+           site.start_offset == 0x18c71d8 && site.builder_return == 0x18c7b50);
     for (size_t word : {
             0x1ed5214u, // element selector
             0x1ed69acu, // startPop -> startToTargetRect
+            0x18c70e8u, // saved running flag
             0x18c71acu, // cold start only
+            0x18c71e4u, // displaced join load
+            0x18d8cc4u, // cache static slot
+            0x18d8cd0u, // initialized cache path
             0x18d8d0cu, // cache setter call
             0xa4c824u,  // cache top store
             0x18c7290u, // local vs SF

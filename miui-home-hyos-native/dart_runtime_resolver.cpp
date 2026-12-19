@@ -1062,8 +1062,12 @@ bool MatchIslandPop(const ElfView& view, uintptr_t select, IslandSpringSite* sit
             c[719] != 0xb8417003u || c[721] != 0xb841b005u ||
             c[724] != 0xf85f03beu || c[725] != 0xa90041feu ||
             !DecodeBlTarget(start + 729 * 4, c[729], &builder)) return false;
-    // Only the cold, non-SF branch synchronizes the start Rect here.
-    // Its parent context holds the same animation type as the local builder.
+    // Both cold-cache bypasses land at the same join. Observe every start
+    // there, while the cold flag is still live, before the local builder.
+    constexpr uint32_t join[] = {0xf85f83a8, 0xf85d83a0, 0xf85d03a4, 0xb8407109};
+    if (c[1] != 0xaa0f03fdu || c[64] != 0xf81e83a1u ||
+            memcmp(c + 124, join, sizeof(join)) != 0 || c[728] != 0xf85d83a7u)
+        return false;
     constexpr uint32_t cold[] = {0xf85e83a0, 0x36200160, 0xf85d83a3, 0xb841f060,
             0x8b1c8000, 0x6b16001f, 0x540000c1, 0xf85d03a0, 0xb8417002,
             0x8b1c8042, 0xf85f83a1};
@@ -1078,12 +1082,16 @@ bool MatchIslandPop(const ElfView& view, uintptr_t select, IslandSpringSite* sit
             !ReadInstructions(view, sync, cache, 33) || cache[0] != kDartFramePrologue ||
             cache[1] != 0xaa0f03fdu || cache[4] != 0xf81f03a2u ||
             cache[11] != 0xf85f03a0u || cache[12] != 0xb8013020u ||
+            cache[13] != 0xf9403f40u || !IsLoadX0FromX0(cache[14], &site->cache_slot) ||
+            !site->cache_slot || site->cache_slot == site->manager_slot ||
+            cache[15] != 0xf9402370u || cache[16] != 0x6b10001fu ||
+            cache[17] != 0x54000081u || !IsBl(cache[20]) ||
             memcmp(cache + 21, rect, sizeof(rect)) != 0 ||
             !DecodeBlTarget(sync + 128, cache[32], &update) ||
             !ReadInstructions(view, update, setter, 6) || setter[0] != kDartFramePrologue ||
             memcmp(setter + 2, stores, sizeof(stores)) != 0) return false;
-    site->cache_offset = sync + 28 * 4;
-    site->cache_return = start + 124 * 4;
+    site->start_offset = start + 124 * 4;
+    site->builder_return = start + 730 * 4;
     return MatchSpringBuilder(view, builder, &site->offset);
 }
 

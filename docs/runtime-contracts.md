@@ -142,9 +142,13 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - For a local CLOSE_TO_ELEMENT flight into the dynamic island, SystemUI binds that same
   handoff to the CLOSE wrapper layer once it exists. Require the same generation, sequence,
   task and frozen rectangle, then match the launcher's single app holder by task and layer.
-  Only a cold local start can seed the surface cache and the four fresh geometry values in
-  the same spring invocation. Keep the original target, running springs and completion path.
-  Missing or late bindings and unresolved layouts leave Xiaomi's flight unchanged.
+  Superseding handoffs and SystemUI generation changes retire pending poses. Every start
+  clears the previous invocation, including warm starts and lock contention. Only a cold
+  local start can stage a pose. Recheck freshness, caller, owner, task and layer before
+  writing the live cache and four fresh spring values together on the Dart mutator.
+  Rejection leaves both unchanged. Unbound SfAnim returns bypass the pose lock. A bound
+  record remains pending on contention and can be claimed only once. Preserve the native
+  target, running springs and completion path.
 - On Android 16, Return-to-Home uses the standard Shell launcher callback/runner. One
   native WindowElement / spring owns predictive preview and the matching Xiaomi CLOSE,
   including legitimate reuse and OPEN interruption. Do not replace a still-owned spring or

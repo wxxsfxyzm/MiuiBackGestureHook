@@ -62,8 +62,9 @@ struct IslandSpringSite {
     uintptr_t offset;
     uintptr_t element_pool;
     uintptr_t manager_slot;
-    uintptr_t cache_offset;
-    uintptr_t cache_return;
+    uintptr_t start_offset;
+    uintptr_t builder_return;
+    uintptr_t cache_slot;
 };
 
 bool ResolveIslandSpringSite(const uint8_t* base, IslandSpringSite* site);
