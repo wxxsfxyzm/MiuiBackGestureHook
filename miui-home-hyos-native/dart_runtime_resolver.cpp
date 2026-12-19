@@ -918,7 +918,236 @@ bool MatchContextualAction(const ElfView& view, uintptr_t site,
     return true;
 }
 
+// Local Folme builds a private list of (key, (end, start)) pairs before
+// publishing its spring map. Accept only the compressed-pointer ABI in which
+// all four start doubles are freshly boxed here. Never edit a shared Rect.
+bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
+    uint32_t c[482]{};
+    if (!ReadInstructions(view, entry, c, 482) ||
+            c[0] != kDartFramePrologue || c[1] != 0xaa0f03fdu ||
+            c[2] != 0xd103e1efu || c[4] != 0xf81e83a3u || c[8] != 0xf81f03a2u ||
+            c[9] != 0xf81e03a5u || c[11] != 0xf81d03a7u ||
+            c[16] != 0xf81c83a3u || c[18] != 0xf85f03a1u || c[19] != 0xb8013061u)
+        return false;
+    // x3 = start, x5 = end. Width and height are R-L and B-T.
+    constexpr uint32_t dimensions[] = {
+            0xfc4170a6, 0xfc4070a7, 0x1e6738c8, 0xfc1503a8,
+            0xfc41f0a6, 0xfc40f0a7, 0x1e6738c9, 0xfc1583a9};
+    if (c[37] != 0xf85e83a5u || memcmp(c + 39, dimensions, sizeof(dimensions)) ||
+            c[89] != 0xd2800502u || !IsBl(c[90]) || c[91] != 0xf81d83a0u)
+        return false;
+    uintptr_t center = 0, pair = 0;
+    for (unsigned channel = 0; channel < 4; ++channel) {
+        // Recognize both center getters and both scalar boxes, including
+        // their paired end values, shared record allocator and array stores.
+        constexpr unsigned keys[] = {92, 137, 182, 336};
+        constexpr unsigned slots[] = {0xf, 0x17, 0x1f, 0x37};
+        const unsigned i = keys[channel], slot = slots[channel];
+        const uint32_t* k = c + i;
+        uintptr_t key = 0;
+        if (!DecodePoolObject(k[0], k[1], 16u, &key) ||
+                k[2] != (0xb8000010u | (slot << 12) | (channel < 2 ? 0u : 32u))) return false;
+        const bool xy = channel < 2;
+        if (xy) {
+            uintptr_t a = 0, b = 0;
+            if (k[3] != 0xf85e83a1u || k[6] != 0xf85e03a1u ||
+                    !DecodeBlTarget(entry + (i + 4) * 4, k[4], &a) ||
+                    !DecodeBlTarget(entry + (i + 8) * 4, k[8], &b) ||
+                    a != b || (center && a != center) ||
+                    k[5] != (channel ? 0xfc40f000u : 0xfc407000u) ||
+                    k[7] != 0xfc1183a0u || k[9] != k[5] || k[10] != 0xfc5183a1u ||
+                    k[11] != 0xa9460343u || k[15] != 0xf9003343u ||
+                    k[17] != 0xd29c2b80u || k[18] != 0xf2a00060u ||
+                    k[19] != 0xf81ff060u || k[20] != 0xfc007061u ||
+                    k[21] != 0xa9460342u || k[30] != 0xfc007040u) return false;
+            center = a;
+        } else if (k[3] != (channel == 2 ? 0xfc5503a0u : 0xfc5583a0u) ||
+                k[4] != 0xa9460b40u || k[8] != 0xf9003340u ||
+                k[10] != 0xd29c2b82u || k[11] != 0xf2a00062u ||
+                k[12] != 0xf81ff002u || k[13] != 0xfc007000u ||
+                k[14] != (channel == 2 ? 0xfc5683a1u : 0xfc5703a1u) ||
+                k[16] != 0xa9460b44u || k[25] != 0xfc007081u ||
+                k[26] != 0xaa0403e2u || k[27] != 0xaa0003e3u) return false;
+        const unsigned call = i + (xy ? 33 : 31);
+        uintptr_t target = 0;
+        if (c[call-2] != 0xd2800081u || c[call-1] != 0xf2a000c1u ||
+                !DecodeBlTarget(entry + call * 4, c[call], &target) ||
+                (pair && target != pair) || c[call+1] != 0xf85d83a1u ||
+                c[call+2] != (0x91000039u | ((slot + 4) << 10)) ||
+                c[call+3] != 0xb9000320u) return false;
+        pair = target;
+    }
+    uint32_t r[13]{}, g[16]{};
+    if (!ReadInstructions(view, pair, r, 13) || r[0] != 0xa9461740u ||
+            r[1] != 0x91008000u || r[6] != 0xd2864385u || r[7] != 0xf2a00085u ||
+            r[10] != 0xb800f002u || r[11] != 0xb8013003u || r[12] != 0xd65f03c0u ||
+            !ReadInstructions(view, center, g, 16) || g[3] != 0x1e601000u ||
+            g[4] != 0xfc407021u || g[5] != 0xfc417022u || g[7] != 0x1e601862u ||
+            g[10] != 0xfc40f021u || g[11] != 0xfc41f022u || g[13] != 0x1e601882u)
+        return false;
+    // The caller forwards ignoreStart to a fresh context. In the per-key
+    // loop true skips the setter, false selects the record's start (+19)
+    // unless Xiaomi's translucent-widget collapse selects the end (+15).
+    uint32_t loop[22]{};
+    constexpr uint32_t selection[] = {
+            0xb8417001, 0x8b1c8021, 0x36200061, 0xf85e83a5, 0x14000003,
+            0xf85e83a5, 0x372001c5, 0x372000c5, 0xf85b03a6, 0xb840f0c1,
+            0x8b1c8021, 0xaa0103e3, 0x14000005, 0xf85b03a6, 0xb84130c1,
+            0x8b1c8021, 0xaa0103e3, 0xf85d03a1, 0xf85a83a2};
+    if (c[12] != 0xd2800121u || !IsBl(c[13]) || c[14] != 0xaa0003e3u ||
+            c[20] != 0xf9400ba1u || c[21] != 0xb8017061u ||
+            !ReadInstructions(view, entry + 0x166c, loop, 22) ||
+            loop[0] != 0xf85c83a0u || memcmp(loop + 2, selection, sizeof(selection)) ||
+            !IsBl(loop[21])) return false;
+    // The four displaced operations reload the animation enum. x16 is
+    // overwritten immediately by the next constant-pool load.
+    constexpr uint32_t reload[] = {0xf85c83a0, 0xb8413004, 0x8b1c8084, 0xf81a03a4};
+    uintptr_t pool = 0;
+    for (unsigned i = 370; i + 6 <= 482; ++i) {
+        if (c[i-4] == 0xf85d83a1u && c[i-1] == 0xb804f030u &&
+                memcmp(c + i, reload, sizeof(reload)) == 0 &&
+                DecodePoolObject(c[i+4], c[i+5], 16u, &pool)) {
+            if (*site != 0) return false;
+            *site = entry + i * 4;
+        }
+    }
+    return *site != 0;
+}
+
+bool MatchIslandPop(const ElfView& view, uintptr_t select, IslandSpringSite* site) {
+    // startPop selects ELEMENT vs HOME from RemoteSurfaceController.isElement.
+    // Follow its enum spill into the two forwarding calls, then the local
+    // (null SF session) branch of startToTargetRect.
+    uint32_t s[13]{}, load = 0;
+    uintptr_t home = 0;
+    if (select < 64 || !ReadInstructions(view, select, s, 13) ||
+            s[1] != 0x8b1c8021u || s[2] != 0xb8423020u || s[3] != 0x8b1c8000u ||
+            s[4] != 0x37200080u || s[7] != 0x14000003u ||
+            !DecodePoolObject(s[5], s[6], 0, &site->element_pool) ||
+            !DecodePoolObject(s[8], s[9], 0, &home) || home == site->element_pool ||
+            s[11] != 0xf8716ba1u || s[12] != 0xb8097020u ||
+            !ReadInstruction(view, select - 64, &load) || load != 0xf9403f40u ||
+            !ReadInstruction(view, select - 60, &load) ||
+            !IsLoadX0FromX0(load, &site->manager_slot) || !site->manager_slot) return false;
+    uintptr_t forward = 0, dispatch = 0, start = 0, builder = 0;
+    uint32_t frame = 0;
+    for (uintptr_t p = select + 52; p < select + 0x2000; p += 4) {
+        uint32_t w;
+        if (!ReadInstruction(view, p, &w) || w == kDartFramePrologue) break;
+        if (w == 0xb8497043u) {
+            uint32_t e[10]{};
+            if (ReadInstructions(view, p - 24, e, 10) && e[0] == s[10] &&
+                    e[1] == 0xf8716ba2u && e[7] == 0x8b1c8063u && e[9] == 0xf8316ba3u)
+                frame = e[8];
+        }
+        if (!frame || w != frame) continue;
+        uint32_t f[8]{};
+        if (ReadInstructions(view, p, f, 8) && f[1] == 0xf8716ba2u &&
+                f[3] == 0xf8716ba3u && f[5] == 0xf8716ba5u &&
+                DecodeBlTarget(p + 28, f[7], &forward)) break;
+    }
+    uint32_t a[31]{}, b[56]{}, c[741]{};
+    if (!forward || !ReadInstructions(view, forward, a, 31) ||
+            a[0] != kDartFramePrologue || a[3] != 0xf81f03a2u ||
+            a[26] != 0xf85f03a2u || a[27] != 0xf85e83a3u || a[28] != 0xf85e03a5u ||
+            !DecodeBlTarget(forward + 120, a[30], &dispatch) ||
+            !ReadInstructions(view, dispatch, b, 56) || b[0] != kDartFramePrologue ||
+            b[4] != 0xf81f03a2u || b[53] != 0xf85e83a3u || b[54] != 0xf85e03a5u ||
+            !DecodeBlTarget(dispatch + 220, b[55], &start) ||
+            !ReadInstructions(view, start, c, 741) || c[0] != kDartFramePrologue ||
+            c[17] != 0xb8013062u || c[19] != 0xb8017061u || c[21] != 0xb801b061u ||
+            c[51] != 0xf85d83a3u || c[52] != 0xb8407060u || c[54] != 0xf81f03a0u ||
+            c[166] != 0xb841f0e1u || c[169] != 0x6b16003fu || c[170] != 0x540042a0u ||
+            c[716] != 0xf85d03a0u || c[717] != 0xb8413002u ||
+            c[719] != 0xb8417003u || c[721] != 0xb841b005u ||
+            c[724] != 0xf85f03beu || c[725] != 0xa90041feu ||
+            !DecodeBlTarget(start + 729 * 4, c[729], &builder)) return false;
+    // Both cold-cache bypasses land at the same join. Observe every start
+    // there, while the cold flag is still live, before the local builder.
+    constexpr uint32_t join[] = {0xf85f83a8, 0xf85d83a0, 0xf85d03a4, 0xb8407109};
+    if (c[1] != 0xaa0f03fdu || c[64] != 0xf81e83a1u ||
+            memcmp(c + 124, join, sizeof(join)) != 0 || c[728] != 0xf85d83a7u)
+        return false;
+    constexpr uint32_t cold[] = {0xf85e83a0, 0x36200160, 0xf85d83a3, 0xb841f060,
+            0x8b1c8000, 0x6b16001f, 0x540000c1, 0xf85d03a0, 0xb8417002,
+            0x8b1c8042, 0xf85f83a1};
+    constexpr uint32_t rect[] = {0xf85e83a2, 0xb8413041, 0x8b1c8021, 0xfc417020,
+            0xfc407021, 0x1e613803, 0xfc41f020, 0xfc40f022, 0x1e623804,
+            0xaa0003e1, 0x4ea41c80};
+    constexpr uint32_t stores[] = {0xfc007023, 0xfc00f020, 0xfc017022, 0xfc01f021};
+    uintptr_t sync = 0, update = 0;
+    uint32_t cache[33]{}, setter[6]{};
+    if (memcmp(c + 112, cold, sizeof(cold)) != 0 ||
+            !DecodeBlTarget(start + 123 * 4, c[123], &sync) ||
+            !ReadInstructions(view, sync, cache, 33) || cache[0] != kDartFramePrologue ||
+            cache[1] != 0xaa0f03fdu || cache[4] != 0xf81f03a2u ||
+            cache[11] != 0xf85f03a0u || cache[12] != 0xb8013020u ||
+            cache[13] != 0xf9403f40u || !IsLoadX0FromX0(cache[14], &site->cache_slot) ||
+            !site->cache_slot || site->cache_slot == site->manager_slot ||
+            cache[15] != 0xf9402370u || cache[16] != 0x6b10001fu ||
+            cache[17] != 0x54000081u || !IsBl(cache[20]) ||
+            memcmp(cache + 21, rect, sizeof(rect)) != 0 ||
+            !DecodeBlTarget(sync + 128, cache[32], &update) ||
+            !ReadInstructions(view, update, setter, 6) || setter[0] != kDartFramePrologue ||
+            memcmp(setter + 2, stores, sizeof(stores)) != 0) return false;
+    site->start_offset = start + 124 * 4;
+    site->builder_return = start + 730 * 4;
+    return MatchSpringBuilder(view, builder, &site->offset);
+}
+
 }  // namespace
+
+bool ResolveIslandSpringSite(const uint8_t* base, IslandSpringSite* site) {
+    if (!site) return false;
+    *site = {};
+    ElfView view{};
+    if (!ParseElf(base, &view)) return false;
+    unsigned matches = 0;
+    IslandSpringSite found{};
+    ForEachExecutableWord(view, 52, [&](uintptr_t p, uint32_t first) {
+        if (first != 0xb8423001u) return;
+        IslandSpringSite candidate{};
+        if (MatchIslandPop(view, p, &candidate)) { found = candidate; ++matches; }
+    });
+    if (matches != 1) return false;
+    // Independently cross-check the manager's surface-holder list and
+    // task/layer pair against SfAppOnlyGate's single-app selection.
+    unsigned gates = 0;
+    // The controller owns an observable collection. Follow the selector
+    // through the iterator's value getter before treating it as a Dart list.
+    ForEachExecutableWord(view, 0x284, [&](uintptr_t p, uint32_t first) {
+        if (first != 0xf9403f43u) return;
+        uint32_t h[4]{}, list[4]{}, pair[4]{}, call[2]{};
+        if (ReadInstructions(view, p, h, 4) &&
+                h[1] == (0xf9400063u | ((found.manager_slot / 8) << 10)) &&
+                ReadInstructions(view, p + 0x4c, list, 4) &&
+                list[0] == 0xb8423001u && list[1] == 0x8b1c8021u &&
+                list[2] == 0xb8407023u && list[3] == 0x8b1c8063u &&
+                ReadInstructions(view, p + 0x90, call, 2) &&
+                IsBl(call[0]) && call[1] == 0xf81983a0u &&
+                ReadInstruction(view, p + 0x228, h) && h[0] == 0xf85983a4u &&
+                ReadInstructions(view, p + 0x274, pair, 4) &&
+                pair[0] == 0xb8407080u && pair[1] == 0x8b1c8000u &&
+                pair[2] == 0xf8407002u && pair[3] == 0xf840f003u) {
+            uintptr_t selector = 0, iterator = 0, getter = 0;
+            uint32_t select[109]{}, iter[5]{}, value[8]{};
+            if (DecodeBlTarget(p + 0x90, call[0], &selector) &&
+                    ReadInstructions(view, selector, select, 109) &&
+                    select[3] == 0xf81e03a1u && select[96] == 0xf85e03beu &&
+                    select[97] == 0xa90341feu &&
+                    DecodeBlTarget(selector + 432, select[108], &iterator) &&
+                    ReadInstructions(view, iterator, iter, 5) && iter[3] == 0xf94023a1u &&
+                    DecodeBlTarget(iterator + 16, iter[4], &getter) &&
+                    ReadInstructions(view, getter + 60, value, 8) &&
+                    value[0] == 0xb840f020u && value[1] == 0x8b1c8000u &&
+                    value[2] == 0xf9402370u && value[3] == 0x6b10001fu &&
+                    value[7] == 0xd65f03c0u) ++gates;
+        }
+    });
+    if (gates != 1) return false;
+    *site = found;
+    return true;
+}
 
 bool ResolveContextualActionSite(const uint8_t* base, ContextualActionSite* site) {
     if (site == nullptr) return false;

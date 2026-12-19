@@ -6910,7 +6910,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 + ", taskId=" + handoff.taskId
                 + ", rect=" + handoff.rect.toShortString()
                 + ", sequence=" + handoff.sequence);
-        sendReturnHomeHandoff((Context) readField(animation, "mContext"), handoff);
+        sendReturnHomeHandoff((Context) readField(animation, "mContext"), handoff, null);
         // A CLOSE that never reaches the merge must not leave the card frozen.
         new Handler(Looper.myLooper()).postDelayed(() -> {
             if (returnHomeHandoff != handoff || handoff.transferred) {
@@ -6930,8 +6930,16 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     }
 
     /** Hands the frozen geometry to the launcher native entry before its CLOSE starts. */
-    protected void sendReturnHomeHandoff(Context context, ReturnHomeHandoff handoff) {
+    protected void sendReturnHomeHandoff(Context context, ReturnHomeHandoff handoff,
+            SurfaceControl wrapper) {
         try {
+            // The early message must still beat SfAnim. Bind the optional local
+            // flight only once Shell has created this exact CLOSE wrapper.
+            int layerId = wrapper == null ? 0 : (Integer) invokeMethod(wrapper,
+                    "getLayerId", new Class<?>[0], new Object[0]);
+            if (wrapper != null && layerId <= 0) {
+                return;
+            }
             Context application = context.getApplicationContext();
             Intent intent = new Intent(systemUiInputArbiterStateAction())
                     .setPackage(miuiHomePackage(application))
@@ -6943,7 +6951,10 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                     .putExtra(EXTRA_CONTEXTUAL_SEARCH_ENABLED,
                             isContextualSearchLongPressRuntimeEnabled())
                     .putExtra("sender_uid", Process.myUid())
-                    .putExtra(EXTRA_RETURN_HOME_HANDOFF, true)
+                    .putExtra(EXTRA_RETURN_HOME_HANDOFF, wrapper == null)
+                    .putExtra("return_home_layer_id", layerId)
+                    .putExtra("return_home_width", handoff.startTaskRect.width())
+                    .putExtra("return_home_height", handoff.startTaskRect.height())
                     .putExtra("return_home_sequence", handoff.sequence)
                     .putExtra("return_home_task_id", handoff.taskId)
                     .putExtra("return_home_left_x100", Math.round(handoff.rect.left * 100f))
@@ -7071,6 +7082,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             }
             handoff.placed = true;
             scheduleReturnHomeBackgroundFallback(handoff);
+            sendReturnHomeHandoff((Context) readField(handoff.animation, "mContext"),
+                    handoff, wrapper);
             moduleLog(Log.INFO, TAG, "Placed RETURN_TO_HOME card on CLOSE wrapper leash"
                     + ", taskId=" + handoff.taskId + ", wrapper=" + wrapper
                     + ", rect=" + handoff.rect.toShortString());
