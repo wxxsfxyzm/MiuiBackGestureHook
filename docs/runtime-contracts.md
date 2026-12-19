@@ -137,10 +137,14 @@ component, so launcher-owned settings do not become idle Home by package-name in
   of that type it installed. Its blur/dim scrim is non-touchable and owned by that preview.
   At commit it freezes the pose and rejects from Shell's merge only the CLOSE containing the
   exact committed task, so Xiaomi's route owns the flight; cancel and timeout restore all
-  preview state. MiuiHome native rewrites only the CLOSE_TO_HOME start geometry, from a
-  fresh SystemUI-UID-authenticated handoff that matches the task; a missing, stale or
-  unmatched record, or an unresolved `start_animation` layout, leaves Xiaomi's flight
-  unchanged.
+  preview state. MiuiHome native rewrites the SfAnim CLOSE_TO_HOME start geometry from a
+  fresh SystemUI-UID-authenticated handoff that matches the task.
+- For a local CLOSE_TO_ELEMENT flight into the dynamic island, SystemUI binds that same
+  handoff to the CLOSE wrapper layer once it exists. Require the same generation, sequence,
+  task and frozen rectangle, then match the launcher's single app holder by task and layer.
+  Only a cold local start can seed the surface cache and the four fresh geometry values in
+  the same spring invocation. Keep the original target, running springs and completion path.
+  Missing or late bindings and unresolved layouts leave Xiaomi's flight unchanged.
 - On Android 16, Return-to-Home uses the standard Shell launcher callback/runner. One
   native WindowElement / spring owns predictive preview and the matching Xiaomi CLOSE,
   including legitimate reuse and OPEN interruption. Do not replace a still-owned spring or

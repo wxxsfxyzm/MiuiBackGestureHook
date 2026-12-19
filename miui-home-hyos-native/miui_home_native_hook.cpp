@@ -146,6 +146,28 @@ __attribute__((visibility("hidden"))) intptr_t g_contextual_home_result_frame_of
 __attribute__((visibility("hidden"))) uintptr_t g_contextual_home_cts_pool_offset = 0;
 __attribute__((visibility("hidden"))) uintptr_t g_contextual_home_action_resume = 0;
 
+__attribute__((visibility("hidden"))) void MiuiHomeHyosIslandSpringHook();
+__attribute__((visibility("hidden"))) void MiuiHomeHyosIslandCacheHook();
+using miui_home_dart_profile::IslandSpringSite;
+// Immutable once installed. The first word is the continuation PC.
+__attribute__((visibility("hidden"))) IslandSpringSite g_island_site{};
+struct IslandPose {
+    uint32_t lock;
+    int32_t layer;
+    uint64_t owner;
+    int32_t task;
+    int32_t applied;
+    double cx, cy, width, height;
+    uintptr_t frame;
+};
+__attribute__((used, visibility("hidden"))) IslandPose g_island_pose{};
+static_assert(offsetof(IslandPose, owner) == 8 && offsetof(IslandPose, task) == 16 &&
+              offsetof(IslandPose, cx) == 24 && offsetof(IslandPose, height) == 48);
+static_assert(offsetof(IslandSpringSite, element_pool) == 8 &&
+              offsetof(IslandSpringSite, manager_slot) == 16 &&
+              offsetof(IslandSpringSite, cache_offset) == 24 &&
+              offsetof(IslandSpringSite, cache_return) == 32 && offsetof(IslandPose, frame) == 56);
+
 }
 
 namespace {
@@ -288,7 +310,10 @@ struct ReturnHomeHandoffRecord {
     int64_t sequence;
     int64_t received_ms;
     float left, top, right, bottom;
+    int64_t generation;
+    int32_t layer;
 };
+uint32_t g_island_install_state = 0;
 pthread_mutex_t g_return_home_handoff_lock = PTHREAD_MUTEX_INITIALIZER;
 ReturnHomeHandoffRecord g_return_home_handoff{};
 constexpr int64_t kReturnHomeHandoffMaxAgeMs = 1500;
@@ -554,6 +579,8 @@ void ResetDartStateOwnerForProcess(int32_t process_pid) {
     AtomicStore(&g_contextual_home_preference, uint32_t{0});
     AtomicStore(&g_contextual_home_action_active_count, uint32_t{0});
     AtomicStore(&g_contextual_home_install_in_flight, uint32_t{0});
+    g_island_pose = {};
+    g_return_home_handoff = {};
     const int32_t inherited_event_fd =
             AtomicLoad(&g_dart_state_publish_event_fd);
     if (inherited_event_fd >= 0) close(inherited_event_fd);
@@ -1323,6 +1350,7 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
         }
         __atomic_fetch_add(&g_arbiter_state_passthrough_count, uint32_t{1},
                            __ATOMIC_RELAXED);
+        const bool home_handoff = HandleReturnHomeHandoff(intent);
         // Make the dispatcher the sole pending-state consumer. Queue every
         // generation-bound value so a transient send failure remains owned by
         // its retry loop instead of depending on another receiver callback.
@@ -1331,7 +1359,7 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
                           __ATOMIC_RELEASE);
         EnsureDartStatePublisherThread();
         PublishXiaoAiStateForCurrentGeneration();
-        if (HandleReturnHomeHandoff(intent)) return;
+        if (home_handoff) return;
         // A status query deliberately rides this authenticated action. Reply
         // after the original receiver and publisher setup so readiness covers
         // the actual safe drain boundary.
@@ -2184,7 +2212,9 @@ bool HandleReturnHomeHandoff(void* intent) {
     }
     void* extras = get_extras(intent);
     bool handoff = false;
-    if (!ReadNativeBool(extras, "return_home_handoff", &handoff) || !handoff) {
+    int32_t layer = 0;
+    if (!ReadNativeBool(extras, "return_home_handoff", &handoff) ||
+            (!handoff && (!ReadNativeI32(extras, "return_home_layer_id", &layer) || layer <= 0))) {
         return false;
     }
     const BorrowedROptionRString sender = get_sender(intent);
@@ -2192,6 +2222,7 @@ bool HandleReturnHomeHandoff(void* intent) {
     int64_t sequence = 0;
     int32_t task_id = -1;
     int32_t left = 0, top = 0, right = 0, bottom = 0;
+    int64_t generation = 0;
     if (sender.tag != 0u || sender.data == nullptr ||
             sender.length != ConstStringLength(kSystemUiPackage) ||
             memcmp(sender.data, kSystemUiPackage, sender.length) != 0 ||
@@ -2207,9 +2238,46 @@ bool HandleReturnHomeHandoff(void* intent) {
         Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME handoff");
         return true;
     }
+    ReadNativeI64(extras, "input_arbiter_generation", &generation);
+    if (!handoff) {
+        int32_t width = 0, height = 0;
+        if (!ReadNativeI32(extras, "return_home_width", &width) || width <= 0 ||
+                !ReadNativeI32(extras, "return_home_height", &height) || height <= 0 ||
+                generation <= 0 || generation != AtomicLoad(&g_systemui_arbiter_generation) ||
+                AtomicLoad(&g_island_install_state) != 3u) return true;
+        pthread_mutex_lock(&g_return_home_handoff_lock);
+        auto& record = g_return_home_handoff;
+        // A late wrapper notification cannot create a handoff or rearm a consumed one.
+        if (record.valid && record.layer == 0 && record.task_id == task_id &&
+                record.sequence == sequence && record.generation == generation &&
+                MonotonicMillis() - record.received_ms <= kReturnHomeHandoffMaxAgeMs &&
+                record.left == left / 100.0f && record.top == top / 100.0f &&
+                record.right == right / 100.0f && record.bottom == bottom / 100.0f &&
+                record.right - record.left <= width && record.bottom - record.top <= height &&
+                __atomic_exchange_n(&g_island_pose.lock, 1u, __ATOMIC_ACQUIRE) == 0u) {
+            auto& pose = g_island_pose;
+            record.layer = layer;
+            pose.layer = layer;
+            pose.owner = AtomicLoad(&g_dart_state_owner_epoch);
+            pose.task = task_id;
+            pose.cx = (record.left + record.right) / (2.0 * width);
+            pose.cy = (record.top + record.bottom) / (2.0 * height);
+            pose.width = (record.right - record.left) / static_cast<double>(width);
+            pose.height = (record.bottom - record.top) / static_cast<double>(height);
+            const int32_t previous = pose.applied;
+            pose.frame = 0;
+            pose.applied = 0;
+            AtomicStore(&pose.lock, 0u);
+            __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                    "bound RETURN_TO_HOME task=%d layer=%d sequence=%lld previousIslandLayer=%d",
+                    task_id, layer, static_cast<long long>(sequence), previous);
+        }
+        pthread_mutex_unlock(&g_return_home_handoff_lock);
+        return true;
+    }
     pthread_mutex_lock(&g_return_home_handoff_lock);
     g_return_home_handoff = {true, task_id, sequence, MonotonicMillis(),
-            left / 100.0f, top / 100.0f, right / 100.0f, bottom / 100.0f};
+            left / 100.0f, top / 100.0f, right / 100.0f, bottom / 100.0f, generation, 0};
     pthread_mutex_unlock(&g_return_home_handoff_lock);
     __android_log_print(ANDROID_LOG_INFO, kLogTag,
             "accepted RETURN_TO_HOME handoff task=%d sequence=%lld rect=%d,%d,%d,%d (x100)",
@@ -3329,7 +3397,13 @@ uint32_t HookSfAnimStartAnimation(void* self, uint8_t* param) {
         if (g_return_home_handoff.valid && g_return_home_handoff.task_id == task_id &&
                 MonotonicMillis() - g_return_home_handoff.received_ms <=
                         kReturnHomeHandoffMaxAgeMs) {
-            record = g_return_home_handoff;
+            if (__atomic_exchange_n(&g_island_pose.lock, 1u, __ATOMIC_ACQUIRE) == 0u) {
+                if (!g_return_home_handoff.layer ||
+                        g_return_home_handoff.layer != g_island_pose.applied)
+                    record = g_return_home_handoff;
+                g_island_pose.layer = 0;
+                AtomicStore(&g_island_pose.lock, 0u);
+            }
             g_return_home_handoff.valid = false;
         }
         pthread_mutex_unlock(&g_return_home_handoff_lock);
@@ -3487,9 +3561,37 @@ bool ResolveDartProfileBase(
     return valid;
 }
 
+void TryInstallIslandSpring(void* handle, const miui_home_profiles::LauncherProfile* profile) {
+    if (AtomicLoad(&g_island_install_state) != 0u) return;
+    uint8_t* base = nullptr;
+    if (!ResolveDartProfileBase(handle, profile, &base)) return;
+    uint32_t expected = 0;
+    if (!__atomic_compare_exchange_n(&g_island_install_state, &expected, 1u, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    IslandSpringSite site{};
+    if (!miui_home_dart_profile::ResolveIslandSpringSite(base, &site)) {
+        AtomicStore(&g_island_install_state, 5u);
+        Log(ANDROID_LOG_WARN, "Dart island spring layout unresolved");
+        return;
+    }
+    g_island_site = site;
+    g_island_site.offset = reinterpret_cast<uintptr_t>(base + site.offset + 16);
+    g_island_site.cache_offset = reinterpret_cast<uintptr_t>(base + site.cache_offset + 16);
+    g_island_site.cache_return = reinterpret_cast<uintptr_t>(base + site.cache_return);
+    void* original = nullptr;
+    const bool installed = InstallInlineHook(base + site.offset,
+            reinterpret_cast<void*>(MiuiHomeHyosIslandSpringHook), &original) == kHookSuccess &&
+            InstallInlineHook(base + site.cache_offset,
+            reinterpret_cast<void*>(MiuiHomeHyosIslandCacheHook), &original) == kHookSuccess;
+    AtomicStore(&g_island_install_state, installed ? 3u : 5u);
+    Log(installed ? ANDROID_LOG_INFO : ANDROID_LOG_WARN,
+            installed ? "installed Dart island spring hook" : "Dart island spring hook failed");
+}
+
 bool TryInstallDartContextualHomeAction(
         void* dart_handle, const miui_home_profiles::LauncherProfile* profile) {
     if (dart_handle == nullptr || profile == nullptr) return false;
+    TryInstallIslandSpring(dart_handle, profile);
     uint32_t expected = 0u;
     if (!__atomic_compare_exchange_n(&g_contextual_home_install_in_flight, &expected,
             uint32_t{1}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;

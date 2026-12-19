@@ -58,6 +58,16 @@ struct ResolutionDiagnostics {
     uintptr_t home_state_slot_offset;
 };
 
+struct IslandSpringSite {
+    uintptr_t offset;
+    uintptr_t element_pool;
+    uintptr_t manager_slot;
+    uintptr_t cache_offset;
+    uintptr_t cache_return;
+};
+
+bool ResolveIslandSpringSite(const uint8_t* base, IslandSpringSite* site);
+
 struct ContextualActionSite {
     uintptr_t offset;
     intptr_t context_frame_offset;
