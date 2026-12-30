@@ -633,6 +633,7 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                     !oldHookIds.contains("systemui_return_home_finish_transfer"),
                     !oldHookIds.contains("systemui_return_home_close_leash"),
                     !oldHookIds.contains("systemui_return_home_will_finish"));
+            hookReturnHomeKeepAlpha(oldHookIds.contains("systemui_return_home_keep_alpha"));
             hookReturnHomePreviewAnimation(hotReloadClassLoader,
                     !oldHookIds.contains("systemui_return_home_preview_start"),
                     !oldHookIds.contains("systemui_return_home_preview_progress"),
@@ -1139,6 +1140,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::transferReturnHomePreviewFinish;
             case "systemui_return_home_close_leash":
                 return this::placeReturnHomeCloseLeash;
+            case "systemui_return_home_keep_alpha":
+                return this::keepReturnHomeHomeAlpha;
             case "systemui_return_home_will_finish":
                 return this::onReturnHomeWillFinishToHome;
             case "systemui_return_home_preview_start":
