@@ -86,6 +86,14 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
     protected static final int SERVER_FREEFORM_PREPARED_OPENING_FLAGS =
             FLAG_BACK_GESTURE_ANIMATED | FLAG_FILLS_TASK | FLAG_IS_OCCLUDED;
     protected volatile Field serverTransitionChangeInfoFlagsField;
+    protected static final String SERVER_CLEAR_STALE_ELEMENT_TRANSITION =
+            "server_clear_stale_element_transition";
+    private volatile Method dynamicIslandGetElementForTaskMethod;
+    private volatile Method taskGetBasePackageNameMethod;
+    private volatile Field taskStubField;
+    private volatile Method taskStubGetElementMethod;
+    private volatile Method taskStubSetElementMethod;
+    private volatile Method elementGetTypeMethod;
     private static final String GOOGLE_CONTEXTUAL_SEARCH_PACKAGE =
             "com.google.android.googlequicksearchbox";
     private static final String MIUI_SECURITY_CENTER_PACKAGE =
@@ -160,6 +168,7 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             hookContextualSearchCompatibility(serverClassLoader, Collections.emptySet());
             hookServerBarLifetime(serverClassLoader, Collections.emptySet());
             hookBackNavigationDoneCleanup(serverClassLoader);
+            hookClearStaleElementTransition(serverClassLoader);
             hookPredictiveBackOptInMetadata(serverClassLoader);
             hookSecuritySidebarTransientBars(serverClassLoader);
             hookBackWindowStartAnimation(serverClassLoader);
@@ -1628,6 +1637,153 @@ public abstract class SystemServerHookRuntime extends MiuiHomeHookRuntime {
             moduleLog(Log.WARN, TAG, "Failed to hook BackWindowAnimationAdaptor.startAnimation",
                     throwable);
         }
+    }
+
+    protected void hookClearStaleElementTransition(ClassLoader classLoader) {
+        dynamicIslandGetElementForTaskMethod = null;
+        taskGetBasePackageNameMethod = null;
+        taskStubField = null;
+        taskStubGetElementMethod = null;
+        taskStubSetElementMethod = null;
+        elementGetTypeMethod = null;
+        try {
+            Class<?> serviceClass = Class.forName(
+                    "com.android.server.wm.DynamicIslandService", false, classLoader);
+            Class<?> taskClass = Class.forName("com.android.server.wm.Task", false, classLoader);
+            if (!initializeClearStaleElementTransitionReflection(classLoader)) {
+                return;
+            }
+            Method method = serviceClass.getDeclaredMethod("setElementTransitionForTask", taskClass);
+            method.setAccessible(true);
+            recordHookHandle(hook(method)
+                    .setId(SERVER_CLEAR_STALE_ELEMENT_TRANSITION)
+                    .intercept(this::clearStaleElementTransition));
+            moduleLog(Log.INFO, TAG,
+                    "Hooked DynamicIslandService stale ElementSurfaceTransition cleanup");
+        } catch (ClassNotFoundException ignored) {
+            // Optional HyperOS service; absent on builds without Dynamic Island.
+        } catch (Throwable throwable) {
+            moduleLog(Log.WARN, TAG,
+                    "Failed to hook DynamicIslandService stale ElementSurfaceTransition cleanup",
+                    throwable);
+        }
+    }
+
+    protected boolean initializeClearStaleElementTransitionReflection(ClassLoader classLoader) {
+        try {
+            Class<?> serviceClass = Class.forName(
+                    "com.android.server.wm.DynamicIslandService", false, classLoader);
+            Class<?> taskClass = Class.forName("com.android.server.wm.Task", false, classLoader);
+            Class<?> elementClass = Class.forName(
+                    "android.app.ElementSurfaceTransition", false, classLoader);
+            Method getInternal = serviceClass.getDeclaredMethod(
+                    "getElementTransitionForTaskInternal", String.class);
+            getInternal.setAccessible(true);
+            Method getBasePkg = findDeclaredMethod(taskClass, "getBasePackageName");
+            if (getBasePkg == null) {
+                throw new NoSuchMethodException(taskClass.getName() + ".getBasePackageName()");
+            }
+            getBasePkg.setAccessible(true);
+            Field stubField = taskClass.getDeclaredField("mTaskStub");
+            stubField.setAccessible(true);
+            Class<?> stubClass = stubField.getType();
+            Method getElement = findDeclaredMethod(stubClass, "getElementSurfaceTransition");
+            if (getElement == null) {
+                throw new NoSuchMethodException(stubClass.getName() + ".getElementSurfaceTransition()");
+            }
+            getElement.setAccessible(true);
+            Method setElement = findDeclaredMethod(
+                    stubClass, "setElementSurfaceTransition", elementClass);
+            if (setElement == null) {
+                throw new NoSuchMethodException(
+                        stubClass.getName() + ".setElementSurfaceTransition(" + elementClass.getName() + ")");
+            }
+            setElement.setAccessible(true);
+            Method getType = findDeclaredMethod(elementClass, "getElementTransitionType");
+            if (getType == null) {
+                throw new NoSuchMethodException(elementClass.getName() + ".getElementTransitionType()");
+            }
+            getType.setAccessible(true);
+            dynamicIslandGetElementForTaskMethod = getInternal;
+            taskGetBasePackageNameMethod = getBasePkg;
+            taskStubField = stubField;
+            taskStubGetElementMethod = getElement;
+            taskStubSetElementMethod = setElement;
+            elementGetTypeMethod = getType;
+            return true;
+        } catch (Throwable throwable) {
+            dynamicIslandGetElementForTaskMethod = null;
+            taskGetBasePackageNameMethod = null;
+            taskStubField = null;
+            taskStubGetElementMethod = null;
+            taskStubSetElementMethod = null;
+            elementGetTypeMethod = null;
+            moduleLog(Log.WARN, TAG,
+                    "DynamicIslandService stale-element reflection unavailable", throwable);
+            return false;
+        }
+    }
+
+    private static Method findDeclaredMethod(
+            Class<?> type, String name, Class<?>... parameterTypes) {
+        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
+            try {
+                return current.getDeclaredMethod(name, parameterTypes);
+            } catch (NoSuchMethodException ignored) {
+                // Keep walking up the class hierarchy.
+            }
+        }
+        try {
+            return type.getMethod(name, parameterTypes);
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
+    }
+
+    protected Object clearStaleElementTransition(XposedInterface.Chain chain) throws Throwable {
+        Object result = chain.proceed();
+        try {
+            Object service = chain.getThisObject();
+            Object task = chain.getArgs().size() > 0 ? chain.getArg(0) : null;
+            Method getInternal = dynamicIslandGetElementForTaskMethod;
+            Method getBasePkg = taskGetBasePackageNameMethod;
+            Field stubField = taskStubField;
+            Method getElement = taskStubGetElementMethod;
+            Method setElement = taskStubSetElementMethod;
+            Method getType = elementGetTypeMethod;
+            if (service == null || task == null || getInternal == null || getBasePkg == null
+                    || stubField == null || getElement == null || setElement == null
+                    || getType == null) {
+                return result;
+            }
+            Object stub = stubField.get(task);
+            if (stub == null) {
+                return result;
+            }
+            Object existing = getElement.invoke(stub);
+            if (existing == null) {
+                return result;
+            }
+            Object typeObj = getType.invoke(existing);
+            if (typeObj instanceof Number && ((Number) typeObj).intValue() == 1) {
+                return result;
+            }
+            Object pkgObj = getBasePkg.invoke(task);
+            if (!(pkgObj instanceof String) || ((String) pkgObj).isEmpty()) {
+                return result;
+            }
+            String basePkg = (String) pkgObj;
+            if (getInternal.invoke(service, basePkg) != null) {
+                return result;
+            }
+            setElement.invoke(stub, new Object[] { null });
+            moduleLog(Log.INFO, TAG,
+                    "Cleared stale ElementSurfaceTransition for task package=" + basePkg);
+        } catch (Throwable throwable) {
+            moduleLog(Log.WARN, TAG,
+                    "Failed to clear stale ElementSurfaceTransition", throwable);
+        }
+        return result;
     }
 
     protected void hookA17OpeningSurfaceVisibility(ClassLoader classLoader) {
