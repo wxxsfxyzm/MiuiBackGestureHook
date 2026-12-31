@@ -979,15 +979,21 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
     uint32_t c[482]{};
     if (!ReadInstructions(view, entry, c, 482) ||
             c[0] != kDartFramePrologue || c[1] != 0xaa0f03fdu ||
-            c[2] != 0xd103e1efu || c[4] != 0xf81e83a3u || c[8] != 0xf81f03a2u ||
+            (c[2] != 0xd103e1efu && c[2] != 0xd10401efu) ||
+            c[4] != 0xf81e83a3u || c[8] != 0xf81f03a2u ||
             c[9] != 0xf81e03a5u || c[11] != 0xf81d03a7u ||
             c[16] != 0xf81c83a3u || c[18] != 0xf85f03a1u || c[19] != 0xb8013061u)
         return false;
     // x3 = start, x5 = end. Width and height are R-L and B-T.
-    constexpr uint32_t dimensions[] = {
+    constexpr uint32_t dimensions_a[] = {
             0xfc4170a6, 0xfc4070a7, 0x1e6738c8, 0xfc1503a8,
             0xfc41f0a6, 0xfc40f0a7, 0x1e6738c9, 0xfc1583a9};
-    if (c[37] != 0xf85e83a5u || memcmp(c + 39, dimensions, sizeof(dimensions)) ||
+    constexpr uint32_t dimensions_b[] = {
+            0xfc4170a6, 0xfc4070a7, 0x1e6738c8, 0xfc1483a8,
+            0xfc41f0a6, 0xfc40f0a7, 0x1e6738c9, 0xfc1503a9};
+    const bool dims_b = memcmp(c + 39, dimensions_b, sizeof(dimensions_b)) == 0;
+    if (c[37] != 0xf85e83a5u ||
+            (!dims_b && memcmp(c + 39, dimensions_a, sizeof(dimensions_a)) != 0) ||
             c[89] != 0xd2800502u || !IsBl(c[90]) || c[91] != 0xf81d83a0u)
         return false;
     uintptr_t center = 0, pair = 0;
@@ -1009,17 +1015,20 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
                     !DecodeBlTarget(entry + (i + 8) * 4, k[8], &b) ||
                     a != b || (center && a != center) ||
                     k[5] != (channel ? 0xfc40f000u : 0xfc407000u) ||
-                    k[7] != 0xfc1183a0u || k[9] != k[5] || k[10] != 0xfc5183a1u ||
+                    k[7] != (dims_b ? 0xfc1103a0u : 0xfc1183a0u) || k[9] != k[5] ||
+                    k[10] != (dims_b ? 0xfc5103a1u : 0xfc5183a1u) ||
                     k[11] != 0xa9460343u || k[15] != 0xf9003343u ||
                     k[17] != 0xd29c2b80u || k[18] != 0xf2a00060u ||
                     k[19] != 0xf81ff060u || k[20] != 0xfc007061u ||
                     k[21] != 0xa9460342u || k[30] != 0xfc007040u) return false;
             center = a;
-        } else if (k[3] != (channel == 2 ? 0xfc5503a0u : 0xfc5583a0u) ||
+        } else if (k[3] != (dims_b ? (channel == 2 ? 0xfc5483a0u : 0xfc5503a0u)
+                                      : (channel == 2 ? 0xfc5503a0u : 0xfc5583a0u)) ||
                 k[4] != 0xa9460b40u || k[8] != 0xf9003340u ||
                 k[10] != 0xd29c2b82u || k[11] != 0xf2a00062u ||
                 k[12] != 0xf81ff002u || k[13] != 0xfc007000u ||
-                k[14] != (channel == 2 ? 0xfc5683a1u : 0xfc5703a1u) ||
+                k[14] != (dims_b ? (channel == 2 ? 0xfc5603a1u : 0xfc5683a1u)
+                                 : (channel == 2 ? 0xfc5683a1u : 0xfc5703a1u)) ||
                 k[16] != 0xa9460b44u || k[25] != 0xfc007081u ||
                 k[26] != 0xaa0403e2u || k[27] != 0xaa0003e3u) return false;
         const unsigned call = i + (xy ? 33 : 31);
@@ -1042,17 +1051,37 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
     // The caller forwards ignoreStart to a fresh context. In the per-key
     // loop true skips the setter, false selects the record's start (+19)
     // unless Xiaomi's translucent-widget collapse selects the end (+15).
+    // Older snapshots placed this loop at entry+0x166c; newer builds shift
+    // its offset and negative x29 spill slots while preserving the structure.
+    auto is_ldur_x_fp = [](uint32_t insn, uint32_t rt) {
+        return (insn & 0xffe00fffu) == (0xf84003a0u | rt) &&
+                ((insn >> 12u) & 0x100u) != 0u;
+    };
     uint32_t loop[22]{};
-    constexpr uint32_t selection[] = {
-            0xb8417001, 0x8b1c8021, 0x36200061, 0xf85e83a5, 0x14000003,
-            0xf85e83a5, 0x372001c5, 0x372000c5, 0xf85b03a6, 0xb840f0c1,
-            0x8b1c8021, 0xaa0103e3, 0x14000005, 0xf85b03a6, 0xb84130c1,
-            0x8b1c8021, 0xaa0103e3, 0xf85d03a1, 0xf85a83a2};
+    constexpr uint32_t selection_head[] = {0xb8417001, 0x8b1c8021, 0x36200061};
+    constexpr uint32_t selection_mid[] = {0x372001c5, 0x372000c5};
+    constexpr uint32_t selection_a[] = {0xb840f0c1, 0x8b1c8021, 0xaa0103e3, 0x14000005};
+    constexpr uint32_t selection_b[] = {0xb84130c1, 0x8b1c8021, 0xaa0103e3, 0xf85d03a1};
+    uint32_t loop_hits = 0u;
     if (c[12] != 0xd2800121u || !IsBl(c[13]) || c[14] != 0xaa0003e3u ||
-            c[20] != 0xf9400ba1u || c[21] != 0xb8017061u ||
-            !ReadInstructions(view, entry + 0x166c, loop, 22) ||
-            loop[0] != 0xf85c83a0u || memcmp(loop + 2, selection, sizeof(selection)) ||
-            !IsBl(loop[21])) return false;
+            c[20] != 0xf9400ba1u || c[21] != 0xb8017061u) return false;
+    for (uintptr_t off = 0x1400u; off <= 0x1c00u; off += 4u) {
+        if (!ReadInstructions(view, entry + off, loop, 22u)) break;
+        if (loop[0] == 0xf85c83a0u &&
+                memcmp(loop + 2, selection_head, sizeof(selection_head)) == 0 &&
+                is_ldur_x_fp(loop[5], 5u) && loop[6] == 0x14000003u &&
+                loop[7] == loop[5] &&
+                memcmp(loop + 8, selection_mid, sizeof(selection_mid)) == 0 &&
+                is_ldur_x_fp(loop[10], 6u) &&
+                memcmp(loop + 11, selection_a, sizeof(selection_a)) == 0 &&
+                loop[15] == loop[10] &&
+                memcmp(loop + 16, selection_b, sizeof(selection_b)) == 0 &&
+                is_ldur_x_fp(loop[20], 2u) &&
+                IsBl(loop[21])) {
+            ++loop_hits;
+        }
+    }
+    if (loop_hits != 1u) return false;
     // The four displaced operations reload the animation enum. x16 is
     // overwritten immediately by the next constant-pool load.
     constexpr uint32_t reload[] = {0xf85c83a0, 0xb8413004, 0x8b1c8084, 0xf81a03a4};
