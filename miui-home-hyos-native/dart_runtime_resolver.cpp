@@ -1716,6 +1716,93 @@ bool ResolveReturnHomePreviewSite(const uint8_t* base, ReturnHomePreviewSite* si
         }
     }
 
+    // Optional stale-route guard: locate popStaleAppRoute structurally via the
+    // unique `bl popStaleAppRoute; tbnz w0, #4, .+8; bl resetLauncherProperty`
+    // call site. Fails open (offset stays 0) if missing or ambiguous.
+    uintptr_t reset_entries[16]{};
+    uint32_t reset_entry_count = 0u;
+    auto add_reset_entry = [&](uintptr_t entry) {
+        for (uint32_t i = 0u; i < reset_entry_count; ++i) {
+            if (reset_entries[i] == entry) return;
+        }
+        if (reset_entry_count < 16u) {
+            reset_entries[reset_entry_count++] = entry;
+        }
+    };
+    ForEachExecutableWord(view, 32u, [&](uintptr_t pc, uint32_t first) {
+        (void)first;
+        uint32_t c[8]{};
+        uintptr_t bl_t = 0u;
+        uint32_t p2 = 0u;
+        uint32_t p3 = 0u;
+        uint32_t p5 = 0u;
+        if (!ReadInstructions(view, pc, c, 8u) ||
+                !DecodeBlTarget(pc + 28u, c[7], &bl_t) ||
+                bl_t != open_site.detect_fn_offset ||
+                (c[6] & 0xffc003ffu) != 0xf9400364u ||
+                static_cast<uint32_t>(((c[6] >> 10u) & 0xfffu) * 8u) !=
+                        open_site.arg_desc_pool_offset ||
+                !DecodePoolLoadPair(c[0], c[1], 2u, &p2) ||
+                !DecodePoolLoadPair(c[2], c[3], 3u, &p3) ||
+                !DecodePoolLoadPair(c[4], c[5], 5u, &p5) ||
+                p2 == 0u || p2 != p5 || p3 == p2 ||
+                p2 == open_site.home_scene_pool_offset ||
+                p2 == open_site.app_scene_pool_offset) {
+            return;
+        }
+        for (uintptr_t back = 4u; back <= 0x200u && pc >= back; back += 4u) {
+            const uintptr_t entry = pc - back;
+            uint32_t word = 0u;
+            if (!ReadInstructions(view, entry, &word, 1u)) break;
+            if (word == kDartFramePrologue) {
+                add_reset_entry(entry);
+                break;
+            }
+        }
+    });
+    if (reset_entry_count > 0u) {
+        uint32_t pop_hits = 0u;
+        uintptr_t pop_offset = 0u;
+        uint32_t pop_frame = 0u;
+        ForEachExecutableWord(view, 12u, [&](uintptr_t pc, uint32_t first) {
+            uint32_t c[3]{};
+            c[0] = first;
+            if (!ReadInstructions(view, pc + 4u, c + 1, 2u) ||
+                    c[1] != 0x37200040u) {  // tbnz w0, #4, .+8
+                return;
+            }
+            uintptr_t reset_t = 0u;
+            if (!DecodeBlTarget(pc + 8u, c[2], &reset_t)) return;
+            bool is_reset = false;
+            for (uint32_t i = 0u; i < reset_entry_count; ++i) {
+                if (reset_entries[i] == reset_t) {
+                    is_reset = true;
+                    break;
+                }
+            }
+            if (!is_reset) return;
+            uintptr_t target = 0u;
+            if (!DecodeBlTarget(pc, c[0], &target)) return;
+            uint32_t p[4]{};
+            if (!ReadInstructions(view, target, p, 4u) ||
+                    p[0] != kDartFramePrologue ||
+                    p[1] != 0xaa0f03fdu ||
+                    (p[2] & 0xffc003ffu) != 0xd10001efu ||
+                    p[3] != 0xb8413080u) {  // ldur w0, [x4, #0x13]
+                return;
+            }
+            const uint32_t frame_size = (p[2] >> 10u) & 0xfffu;
+            if (frame_size == 0u) return;
+            pop_offset = target;
+            pop_frame = frame_size;
+            ++pop_hits;
+        });
+        if (pop_hits == 1u) {
+            open_site.pop_stale_route_offset = pop_offset;
+            open_site.pop_stale_route_frame_size = pop_frame;
+        }
+    }
+
     *site = open_site;
     return true;
 }

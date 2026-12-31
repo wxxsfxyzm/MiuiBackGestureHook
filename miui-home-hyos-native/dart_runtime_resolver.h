@@ -105,6 +105,11 @@ struct ReturnHomePreviewSite {
     uint32_t blur_ctrl_slot_offset;
     uint32_t blur_ctrl_key_pool_offset;
     uint32_t blur_mode_recents_pool_offset;
+    // Optional stale-route guard: prevents onWindowFocusChanged(true) from
+    // firing popStaleAppRoute -> resetLauncherProperty while a RETURN_TO_HOME
+    // preview or committed handoff is awaiting closingRemoteAnimationOpen.
+    uintptr_t pop_stale_route_offset;
+    uint32_t pop_stale_route_frame_size;
 };
 
 // Optional Route A return-home preview site for stock MiuiHome Dart runtime.

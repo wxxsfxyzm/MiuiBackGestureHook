@@ -157,12 +157,14 @@ __attribute__((visibility("hidden"))) void MiuiHomeHyosIslandStartHook();
 // Optional Route A return-home preview hook driven by SystemUI preview
 // broadcasts and dispatched via Rust's scene_transition_signal_dispatcher.
 __attribute__((visibility("hidden"))) void MiuiHomeHyosReturnHomePreviewHook();
+__attribute__((visibility("hidden"))) void MiuiHomeHyosPopStaleAppRouteHook();
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_ready = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_retiring = 1;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_active_count = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_pending_cmd = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_synthetic_wakeups = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_active_state = 0;
+__attribute__((used, visibility("hidden"))) volatile uint64_t g_return_home_preview_guard_until_cntvct = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_launcher_owned_scrim_published = 0;
 int32_t g_return_home_preview_last_committed_task = -1;
 int64_t g_return_home_preview_last_committed_ms = 0;
@@ -184,12 +186,15 @@ __attribute__((used, visibility("hidden"))) uintptr_t g_rhp_blur_set_to_fn = 0;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_ctrl_slot = 0;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_ctrl_key_off = 0;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_mode_recents_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_pop_stale_frame_size = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_pop_stale_resume_addr = 0;
 using SceneSignalInterruptFn = int32_t (*)();
 SceneSignalInterruptFn g_scene_signal_interrupt_fn = nullptr;
 uint32_t g_return_home_preview_hook_state = 0;
 uint32_t g_return_home_preview_install_in_flight = 0;
 uint8_t* g_return_home_preview_base = nullptr;
 void* g_return_home_preview_original = nullptr;
+void* g_pop_stale_route_original = nullptr;
 miui_home_dart_profile::ReturnHomePreviewSite g_return_home_preview_site{};
 using miui_home_dart_profile::IslandSpringSite;
 // Immutable once installed. The first word is the continuation PC.
@@ -612,6 +617,7 @@ void ResetDartStateOwnerForProcess(int32_t process_pid) {
     AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
     AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
     AtomicStore(&g_return_home_preview_active_state, uint32_t{0});
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
     AtomicStore(&g_return_home_launcher_owned_scrim_published, uint32_t{0});
     AtomicStore(&g_return_home_preview_last_committed_task, int32_t{-1});
     AtomicStore(&g_return_home_preview_last_committed_ms, int64_t{0});
@@ -2265,6 +2271,14 @@ uint64_t IslandDeadline() {
     return ticks + frequency * return_home::kMaxAgeMs / 1000;
 }
 
+void ArmReturnHomePopStaleGuard(uint64_t duration_ms) {
+    uint64_t ticks, frequency;
+    asm volatile("mrs %0, cntfrq_el0\n\tisb\n\tmrs %1, cntvct_el0"
+                 : "=r"(frequency), "=r"(ticks));
+    const uint64_t deadline = ticks + frequency * duration_ms / 1000u;
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, deadline);
+}
+
 // Returns true only for an authenticated SystemUI handoff intent.
 bool HandleReturnHomeHandoff(void* intent) {
     IntentGetSenderPackageFn get_sender =
@@ -2318,6 +2332,9 @@ bool HandleReturnHomeHandoff(void* intent) {
         if (prev_state == target_state) {
             // Heartbeat or redundant exit; do not re-trigger Dart scene transition.
             return true;
+        }
+        if (!active) {
+            AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
         }
         __atomic_store_n(&g_return_home_preview_pending_cmd,
                          active ? 1u : 2u, __ATOMIC_RELEASE);
@@ -2386,6 +2403,7 @@ bool HandleReturnHomeHandoff(void* intent) {
             pose.deadline = record.deadline;
             AtomicStore(&pose.phase, uint32_t{IslandPose::Bound});
             pose.unlock();
+            ArmReturnHomePopStaleGuard(600u);
             __android_log_print(ANDROID_LOG_INFO, kLogTag,
                     "bound RETURN_TO_HOME task=%d layer=%d sequence=%lld",
                     task_id, layer, static_cast<long long>(sequence));
@@ -2400,6 +2418,7 @@ bool HandleReturnHomeHandoff(void* intent) {
             AtomicLoad(&g_systemui_arbiter_generation));
     pthread_mutex_unlock(&g_return_home_handoff_lock);
     if (!accepted) return true;
+    ArmReturnHomePopStaleGuard(600u);
     __atomic_store_n(&g_return_home_preview_last_committed_task, task_id,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&g_return_home_preview_last_committed_ms, MonotonicMillis(),
@@ -3783,9 +3802,13 @@ void TryInstallReturnHomePreview(
     g_rhp_blur_ctrl_slot = site.blur_ctrl_slot_offset;
     g_rhp_blur_ctrl_key_off = site.blur_ctrl_key_pool_offset;
     g_rhp_blur_mode_recents_off = site.blur_mode_recents_pool_offset;
+    g_rhp_pop_stale_frame_size = site.pop_stale_route_frame_size;
+    g_rhp_pop_stale_resume_addr = site.pop_stale_route_offset == 0u
+            ? 0u : reinterpret_cast<uintptr_t>(base) + site.pop_stale_route_offset + 16u;
     AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
     AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
     AtomicStore(&g_return_home_preview_active_state, uint32_t{0});
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
     if (InstallInlineHook(
                 base + site.interrupt_wrapper_offset,
                 reinterpret_cast<void*>(MiuiHomeHyosReturnHomePreviewHook),
@@ -3796,14 +3819,26 @@ void TryInstallReturnHomePreview(
         finish();
         return;
     }
+    uintptr_t installed_pop_stale = 0u;
+    if (site.pop_stale_route_offset != 0u &&
+            InstallInlineHook(
+                base + site.pop_stale_route_offset,
+                reinterpret_cast<void*>(MiuiHomeHyosPopStaleAppRouteHook),
+                &g_pop_stale_route_original) == kHookSuccess &&
+            g_pop_stale_route_original != nullptr) {
+        installed_pop_stale = site.pop_stale_route_offset;
+    } else if (site.pop_stale_route_offset != 0u) {
+        Log(ANDROID_LOG_WARN, "return-home popStaleAppRoute hook install failed");
+    }
     AtomicStore(&g_return_home_preview_hook_state, uint32_t{3});
     AtomicStore(&g_return_home_preview_retiring, uint32_t{0});
     __android_log_print(ANDROID_LOG_INFO, kLogTag,
             "installed return-home Dart preview hook wrapper=0x%" PRIxPTR
-            " detect=0x%" PRIxPTR " open=0x%x close=0x%x blurSetTo=0x%" PRIxPTR,
+            " detect=0x%" PRIxPTR " open=0x%x close=0x%x blurSetTo=0x%" PRIxPTR
+            " popStale=0x%" PRIxPTR,
             site.interrupt_wrapper_offset, site.detect_fn_offset,
             site.open_signal_pool_offset, site.close_signal_pool_offset,
-            site.blur_set_to_fn_offset);
+            site.blur_set_to_fn_offset, installed_pop_stale);
     UpdateReturnHomePreviewReady();
     finish();
 }

@@ -565,6 +565,75 @@ MiuiHomeHyosReturnHomePreviewHook:
     br x16
     .size MiuiHomeHyosReturnHomePreviewHook, .-MiuiHomeHyosReturnHomePreviewHook
 
+    // Optional stale-route guard on AppPageRoute.popStaleAppRoute. When a
+    // RETURN_TO_HOME preview or committed handoff is in flight, WM can return
+    // focus to MiuiHome before closingRemoteAnimationOpen arrives. Returning
+    // false keeps /app intact so resetLauncherProperty does not prematurely
+    // unblur Home, unzoom wallpaper, or force-finish the transition coordinator.
+    .p2align 2
+    .global MiuiHomeHyosPopStaleAppRouteHook
+    .hidden MiuiHomeHyosPopStaleAppRouteHook
+    .type MiuiHomeHyosPopStaleAppRouteHook, %function
+MiuiHomeHyosPopStaleAppRouteHook:
+    bti c
+    sub sp, sp, #0x20
+    stp x16, x17, [sp, #0x00]
+    mrs x17, nzcv
+    str x17, [sp, #0x10]
+
+    adrp x16, g_return_home_preview_retiring
+    add x16, x16, :lo12:g_return_home_preview_retiring
+    ldar w17, [x16]
+    cbnz w17, .Lpsar_passthrough
+
+    adrp x16, g_return_home_preview_active_state
+    add x16, x16, :lo12:g_return_home_preview_active_state
+    ldar w17, [x16]
+    cbnz w17, .Lpsar_skip
+
+    adrp x16, g_island_pose
+    add x16, x16, :lo12:g_island_pose
+    add x16, x16, #4
+    ldar w17, [x16]
+    cmp w17, #1 // Bound
+    b.eq .Lpsar_skip
+    cmp w17, #2 // Staged
+    b.eq .Lpsar_skip
+
+    isb
+    mrs x16, cntvct_el0
+    adrp x17, g_return_home_preview_guard_until_cntvct
+    add x17, x17, :lo12:g_return_home_preview_guard_until_cntvct
+    ldar x17, [x17]
+    cmp x16, x17
+    b.lo .Lpsar_skip
+
+.Lpsar_passthrough:
+    ldr x17, [sp, #0x10]
+    msr nzcv, x17
+    ldp x16, x17, [sp, #0x00]
+    add sp, sp, #0x20
+    stp x29, x30, [x15, #-0x10]!
+    mov x29, x15
+    adrp x16, g_rhp_pop_stale_frame_size
+    add x16, x16, :lo12:g_rhp_pop_stale_frame_size
+    ldr w16, [x16]
+    sub x15, x15, x16
+    ldur w0, [x4, #0x13]
+    adrp x16, g_rhp_pop_stale_resume_addr
+    add x16, x16, :lo12:g_rhp_pop_stale_resume_addr
+    ldr x16, [x16]
+    br x16
+
+.Lpsar_skip:
+    ldr x17, [sp, #0x10]
+    msr nzcv, x17
+    ldp x16, x17, [sp, #0x00]
+    add sp, sp, #0x20
+    add x0, x22, #0x30
+    ret
+    .size MiuiHomeHyosPopStaleAppRouteHook, .-MiuiHomeHyosPopStaleAppRouteHook
+
     .section .rodata
     .p2align 3
 .Lhome_surface_source:
