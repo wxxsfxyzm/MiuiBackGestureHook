@@ -162,7 +162,8 @@ static_assert(offsetof(IslandSpringSite, element_pool) == 8 &&
               offsetof(IslandSpringSite, manager_slot) == 16 &&
               offsetof(IslandSpringSite, start_offset) == 24 &&
               offsetof(IslandSpringSite, builder_return) == 32 &&
-              offsetof(IslandSpringSite, cache_slot) == 40);
+              offsetof(IslandSpringSite, cache_slot) == 40 &&
+              offsetof(IslandSpringSite, home_pool) == 48);
 
 }
 

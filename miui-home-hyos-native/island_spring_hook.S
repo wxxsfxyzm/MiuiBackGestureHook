@@ -117,8 +117,16 @@ MiuiHomeHyosIslandSpringHook:
     cmp w10, #1 // Bound
     b.ne .Lunlock
     ldur w10, [x4, #0x13]
-    cmp w10, w8
+    mov w13, #1
+    cmp w10, w8 // CLOSE_TO_ELEMENT
+    b.eq 1f
+    ldr x12, [x7, #48]
+    cbz x12, .Lunlock
+    ldr x12, [x27, x12]
+    mov w13, #0
+    cmp w10, w12 // CLOSE_TO_HOME (widget / local fallback)
     b.ne .Lunlock
+1:
     ldur x10, [x29, #-0x18]
     add x11, x22, #0x30 // no running multiSpring
     cmp w10, w11
@@ -143,8 +151,16 @@ MiuiHomeHyosIslandSpringHook:
     cmp x12, x10
     b.ne .Lunlock
     stlr xzr, [x13] // one attempt, including rejection
-    cmp w4, w8
+    mov w13, #1
+    cmp w4, w8 // CLOSE_TO_ELEMENT
+    b.eq 2f
+    ldr x12, [x7, #48]
+    cbz x12, .Lunlock
+    ldr x12, [x27, x12]
+    mov w13, #0
+    cmp w4, w12 // CLOSE_TO_HOME (widget / local fallback)
     b.ne .Lunlock
+2:
     ldur x8, [x29, #-0x30]
     ldur w8, [x8, #0x1f]
     cmp w8, w22
@@ -160,8 +176,13 @@ MiuiHomeHyosIslandSpringHook:
     b.eq .Lunlock
     object 8, 8, 35 // RemoteSurfaceController
     ldur w9, [x8, #0x23]
-    add w10, w22, #0x20
-    cmp w9, w10 // isElement
+    // Pair animType with RemoteSurfaceController.isElement:
+    // CLOSE_TO_ELEMENT <-> true (null+0x20), CLOSE_TO_HOME <-> false (null+0x30).
+    cmp w13, #0
+    cset w10, eq
+    add w10, w22, w10, lsl #4
+    add w10, w10, #0x20
+    cmp w9, w10
     b.ne .Lunlock
     object 8, 8, 7 // surfaceHolderParams
     object 8, 8, 15 // observable.value

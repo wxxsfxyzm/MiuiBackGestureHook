@@ -1102,12 +1102,13 @@ bool MatchIslandPop(const ElfView& view, uintptr_t select, IslandSpringSite* sit
     // Follow its enum spill into the two forwarding calls, then the local
     // (null SF session) branch of startToTargetRect.
     uint32_t s[13]{}, load = 0;
-    uintptr_t home = 0;
     if (select < 64 || !ReadInstructions(view, select, s, 13) ||
             s[1] != 0x8b1c8021u || s[2] != 0xb8423020u || s[3] != 0x8b1c8000u ||
             s[4] != 0x37200080u || s[7] != 0x14000003u ||
             !DecodePoolObject(s[5], s[6], 0, &site->element_pool) ||
-            !DecodePoolObject(s[8], s[9], 0, &home) || home == site->element_pool ||
+            !DecodePoolObject(s[8], s[9], 0, &site->home_pool) ||
+            !site->element_pool || !site->home_pool ||
+            site->home_pool == site->element_pool ||
             s[11] != 0xf8716ba1u || s[12] != 0xb8097020u ||
             !ReadInstruction(view, select - 64, &load) || load != 0xf9403f40u ||
             !ReadInstruction(view, select - 60, &load) ||
