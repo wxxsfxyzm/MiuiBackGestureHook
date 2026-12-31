@@ -373,11 +373,15 @@ MiuiHomeHyosReturnHomePreviewHook:
     sub x15, x15, #0x10
     lsl x17, x12, #1
     stp x17, x22, [x15, #0x0]
+    // Everything read below is immutable once installed. Leave before the
+    // first call so a Dart exception unwinding this frame cannot leak a count.
+    leave_dart_observer g_return_home_preview_active_count
 
     // On enter preview (cmd == 1), optionally snap LauncherBlurGetxController
     // to appState (blurRadius=120, dimming=1.0) on frame 0 before firing
     // openingRemoteAnimationOpen so there is no unblurred flash.
-    cmp w12, #1
+    ldr x12, [x15, #0x0]
+    cmp x12, #2
     b.ne .Lrhp_find_detector
     adrp x16, g_rhp_blur_set_to_fn
     add x16, x16, :lo12:g_rhp_blur_set_to_fn
@@ -515,14 +519,12 @@ MiuiHomeHyosReturnHomePreviewHook:
     add x16, x16, :lo12:g_rhp_detect_fn
     ldr x16, [x16]
     blr x16
-    leave_dart_observer g_return_home_preview_active_count
     mov x0, x22
     mov x15, x29
     ldp x29, x30, [x15], #0x10
     ret
 
 .Lrhp_bail:
-    leave_dart_observer g_return_home_preview_active_count
     mov x0, x22
     mov x15, x29
     ldp x29, x30, [x15], #0x10
@@ -590,25 +592,26 @@ MiuiHomeHyosPopStaleAppRouteHook:
     ldar w17, [x16]
     cbnz w17, .Lpsar_passthrough
 
-    adrp x16, g_return_home_preview_active_state
-    add x16, x16, :lo12:g_return_home_preview_active_state
-    ldar w17, [x16]
-    cbnz w17, .Lpsar_skip
-
-    adrp x16, g_island_pose
-    add x16, x16, :lo12:g_island_pose
-    add x16, x16, #4
-    ldar w17, [x16]
-    cmp w17, #1 // Bound
-    b.eq .Lpsar_skip
-    cmp w17, #2 // Staged
-    b.eq .Lpsar_skip
-
+    // Every condition expires: an abandoned preview or unclaimed pose must
+    // not suppress Xiaomi's route cleanup indefinitely.
     isb
     mrs x16, cntvct_el0
     adrp x17, g_return_home_preview_guard_until_cntvct
     add x17, x17, :lo12:g_return_home_preview_guard_until_cntvct
     ldar x17, [x17]
+    cmp x16, x17
+    b.lo .Lpsar_skip
+
+    adrp x17, g_island_pose
+    add x17, x17, :lo12:g_island_pose
+    add x17, x17, #4
+    ldar w17, [x17]
+    sub w17, w17, #1
+    cmp w17, #1 // Bound or Staged
+    b.hi .Lpsar_passthrough
+    adrp x17, g_island_pose
+    add x17, x17, :lo12:g_island_pose
+    ldr x17, [x17, #64] // deadline
     cmp x16, x17
     b.lo .Lpsar_skip
 

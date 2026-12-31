@@ -148,6 +148,7 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
         boolean savedMiuiHomeOpenBreakCommandPending =
                 miuiHomeOpenBreakCommandPending;
         cancelOneUiCrossTaskForHotReload();
+        retireReturnHomePreviewForHotReload();
         detachRecentsBarFollow();
         miuiHomeLocalHandoffToken.set(null);
         invalidateMiuiHomeLauncherOpenSnapshot(null, "hotReload");

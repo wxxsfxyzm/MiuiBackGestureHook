@@ -1291,21 +1291,32 @@ bool MatchInterruptWrapper(const ElfView& view, uintptr_t offset,
             code[15] != 0xd65f03c0u) {
         return false;
     }
-    if (expected_manager_slot != 0u && slot != expected_manager_slot) {
-        return false;
-    }
     // Count calls and global static reads in the callee body to distinguish
     // handleDynamicAnimInterruptBySystemUi from short stub wrappers.
     uint32_t bl_count = 0u;
     uint32_t thread_field_loads = 0u;
+    bool reads_manager = false;
+    bool after_statics = false;
     for (uintptr_t pc = callee; pc < callee + 0x600u; pc += 4u) {
         uint32_t word = 0u;
         if (!ReadInstruction(view, pc, &word)) break;
         if (pc > callee && word == kDartFramePrologue) break;
         if (IsBl(word)) ++bl_count;
-        if (word == 0xf9403f40u) ++thread_field_loads;
+        uintptr_t loaded = 0u;
+        if (after_statics && IsLoadX0FromX0(word, &loaded) &&
+                loaded == expected_manager_slot) {
+            reads_manager = true;
+        }
+        after_statics = word == 0xf9403f40u;
+        if (after_statics) ++thread_field_loads;
     }
     if (bl_count < 16u || thread_field_loads < 8u) return false;
+    // The receiver singleton and the gesture manager share a slot in some
+    // snapshots and are separate statics in others. In the latter the handler
+    // itself must read the independently resolved gesture manager.
+    if (expected_manager_slot != 0u && slot != expected_manager_slot && !reads_manager) {
+        return false;
+    }
     *callee_out = callee;
     *slot_out = static_cast<uint32_t>(slot);
     return true;
@@ -1730,7 +1741,7 @@ bool ResolveReturnHomePreviewSite(const uint8_t* base, ReturnHomePreviewSite* si
         }
     };
     ForEachExecutableWord(view, 32u, [&](uintptr_t pc, uint32_t first) {
-        (void)first;
+        if ((first & 0xff8003ffu) != 0x91000362u) return;  // add x2, x27, #imm
         uint32_t c[8]{};
         uintptr_t bl_t = 0u;
         uint32_t p2 = 0u;

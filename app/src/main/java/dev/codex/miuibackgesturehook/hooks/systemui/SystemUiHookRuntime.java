@@ -25,7 +25,6 @@ import android.os.Parcel;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.Choreographer;
 import android.view.Display;
 import android.view.HapticFeedbackConstants;
 import android.view.InsetsFrameProvider;
@@ -6508,6 +6507,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     protected volatile boolean returnHomePreviewLauncherOwned;
     protected float returnHomePreviewLastAmount = -1f;
     protected volatile int returnHomePreviewTaskId = -1;
+    /** Identifies one preview from its start through commit, cancel or timeout. */
+    protected volatile long returnHomePreviewSequence;
     protected volatile Context returnHomePreviewContext;
     protected volatile Handler returnHomePreviewHeartbeatHandler;
     protected final Runnable returnHomePreviewHeartbeat = new Runnable() {
@@ -6521,7 +6522,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             if (context == null || handler == null) {
                 return;
             }
-            sendReturnHomePreview(context, returnHomePreviewTaskId, true, 1f);
+            sendReturnHomePreview(context, returnHomePreviewTaskId,
+                    returnHomePreviewSequence, true, 1f);
             handler.postDelayed(this, RETURN_HOME_PREVIEW_HEARTBEAT_MS);
         }
     };
@@ -6728,12 +6730,9 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     // reveal frame, so fade the dim linearly across that window: a reveal anywhere in
     // it only meets part of the dim. Keep the blur a little longer, so a late reveal
     // never shows a sharp stale Home: blurring Xiaomi's blurred app state is invisible.
-    protected static final long RETURN_HOME_HOME_REVEAL_MS = 24L;
-    // Remove the preview scrim once Xiaomi reveals its app-state Home (~24ms after CLOSE
-    // start) so dims do not stack and scrim.blur cannot halo Xiaomi's closing icon layer.
-    protected static final long RETURN_HOME_SCRIM_DIM_START_LEAD_MS = 0L;
-    protected static final long RETURN_HOME_SCRIM_DIM_RELEASE_MS = 0L;
-    protected static final long RETURN_HOME_SCRIM_BLUR_RELEASE_MS = 0L;
+    protected static final long RETURN_HOME_HOME_REVEAL_MS = 16L;
+    protected static final long RETURN_HOME_SCRIM_DIM_RELEASE_MS = 24L;
+    protected static final long RETURN_HOME_SCRIM_BLUR_RELEASE_MS = 200L;
     protected static final long RETURN_HOME_BACKGROUND_FALLBACK_MS = 400L;
     protected static final int ACTIVITY_TYPE_HOME_VALUE = 2;
 
@@ -6838,8 +6837,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     }
 
     /** Sends live preview progress when the launcher owns the return-home background. */
-    protected void sendReturnHomePreview(Context context, int taskId, boolean active,
-            float amount) {
+    protected void sendReturnHomePreview(Context context, int taskId, long sequence,
+            boolean active, float amount) {
         if (context == null) {
             return;
         }
@@ -6856,6 +6855,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                     .putExtra(EXTRA_RETURN_HOME_HANDOFF, false)
                     .putExtra("return_home_layer_id", 0)
                     .putExtra("return_home_task_id", taskId)
+                    .putExtra("return_home_sequence", sequence)
                     .putExtra(EXTRA_RETURN_HOME_PREVIEW, true)
                     .putExtra(EXTRA_RETURN_HOME_PREVIEW_ACTIVE, active)
                     .putExtra(EXTRA_RETURN_HOME_PREVIEW_AMOUNT,
@@ -6885,21 +6885,37 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 }
                 resetReturnHomeTaskLeash(null);
                 if (launcherOwned && (handoff == null || !handoff.transferred)) {
-                    try {
-                        RemoteAnimationTarget closing =
-                                (RemoteAnimationTarget) readField(animation, "mClosingTarget");
-                        int taskId = closing == null ? -1 : closing.taskId;
-                        sendReturnHomePreview((Context) readField(animation, "mContext"),
-                                taskId, false, 0f);
-                    } catch (Throwable throwable) {
-                        moduleLog(Log.WARN, TAG,
-                                "Failed to cancel launcher-owned RETURN_TO_HOME preview",
-                                throwable);
-                    }
+                    cancelLauncherOwnedReturnHomePreview(animation);
                 }
             }
         }
         return chain.proceed();
+    }
+
+    private void cancelLauncherOwnedReturnHomePreview(Object animation) {
+        try {
+            RemoteAnimationTarget closing =
+                    (RemoteAnimationTarget) readField(animation, "mClosingTarget");
+            sendReturnHomePreview((Context) readField(animation, "mContext"),
+                    closing == null ? -1 : closing.taskId, returnHomePreviewSequence, false, 0f);
+        } catch (Throwable throwable) {
+            moduleLog(Log.WARN, TAG,
+                    "Failed to cancel launcher-owned RETURN_TO_HOME preview", throwable);
+        }
+    }
+
+    /** The replacement generation cannot end this preview, so restore the launcher now. */
+    protected void retireReturnHomePreviewForHotReload() {
+        boolean launcherOwned = returnHomePreviewLauncherOwned;
+        returnHomePreviewLauncherOwned = false;
+        stopReturnHomePreviewHeartbeat();
+        returnHomeKeepAlphaSurface = null;
+        returnHomeKeepAlphaTx = null;
+        ReturnHomeHandoff handoff = returnHomeHandoff;
+        Object animation = returnHomePreviewAnimation;
+        if (launcherOwned && animation != null && (handoff == null || !handoff.transferred)) {
+            cancelLauncherOwnedReturnHomePreview(animation);
+        }
     }
 
     /** Drops the preview's Home counter-scale, in {@code t} or immediately. */
@@ -6950,7 +6966,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             Context context = (Context) readField(animation, "mContext");
             returnHomePreviewContext = context == null ? null : context.getApplicationContext();
             returnHomePreviewTaskId = closing.taskId;
-            sendReturnHomePreview(context, closing.taskId, true, 1f);
+            returnHomePreviewSequence = returnHomeHandoffSequence.incrementAndGet();
+            sendReturnHomePreview(context, closing.taskId, returnHomePreviewSequence, true, 1f);
             Looper looper = Looper.myLooper();
             if (looper == null) {
                 looper = Looper.getMainLooper();
@@ -7035,7 +7052,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             if (returnHomePreviewLastAmount < 1f) {
                 returnHomePreviewLastAmount = 1f;
                 sendReturnHomePreview((Context) readField(animation, "mContext"),
-                        closing.taskId, true, 1f);
+                        closing.taskId, returnHomePreviewSequence, true, 1f);
             }
             invokeAnyMethod(animation, "applyTransaction", new Object[0]);
             ((RectF) readField(animation, "mClosingCurrentRect")).set(returnHomePreviewRect);
@@ -7085,7 +7102,8 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 new RectF(returnHomePreviewRect),
                 new Rect((Rect) readField(animation, "mStartTaskRect")),
                 (Float) readField(animation, "mCornerRadius"),
-                returnHomeHandoffSequence.incrementAndGet(),
+                returnHomePreviewLauncherOwned
+                        ? returnHomePreviewSequence : returnHomeHandoffSequence.incrementAndGet(),
                 returnHomePreviewLauncherOwned);
         returnHomeHandoff = handoff;
         stopReturnHomePreviewHeartbeat();
@@ -7334,7 +7352,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 + ", taskId=" + handoff.taskId);
         try {
             if (scrim != null) {
-                releaseReturnHomeScrim(scrim, handoff);
+                releaseReturnHomeScrim(scrim);
             }
         } catch (Throwable throwable) {
             moduleLog(Log.WARN, TAG, "Failed to release RETURN_TO_HOME background",
@@ -7350,108 +7368,46 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
 
     /** Hands the background to Xiaomi's app state: dim first, blur last, then removal. */
     protected void releaseReturnHomeScrim(ReturnHomeScrim scrim) {
-        releaseReturnHomeScrim(scrim, null);
-    }
-
-    /** Notifies the launcher of the exact monotonic start time so dim and scene blur match. */
-    protected void sendReturnHomeDimRelease(Context context, ReturnHomeHandoff handoff,
-            long startNanos, long durationMs) {
-        if (context == null || handoff == null) {
-            return;
-        }
-        try {
-            Context application = context.getApplicationContext();
-            Intent intent = new Intent(systemUiInputArbiterStateAction())
-                    .setPackage(miuiHomePackage(application))
-                    .putExtra(EXTRA_INPUT_ARBITER_READY,
-                            systemUiInputArbiterMonitorCount.get() > 0)
-                    .putExtra(EXTRA_INPUT_ARBITER_GENERATION, systemUiInputArbiterGeneration)
-                    .putExtra(EXTRA_CONTEXTUAL_SEARCH_ENABLED,
-                            isContextualSearchLongPressRuntimeEnabled())
-                    .putExtra("sender_uid", Process.myUid())
-                    .putExtra(EXTRA_RETURN_HOME_HANDOFF, false)
-                    .putExtra("return_home_layer_id", 0)
-                    .putExtra("return_home_sequence", handoff.sequence)
-                    .putExtra("return_home_task_id", handoff.taskId)
-                    .putExtra("return_home_dim_release", true)
-                    .putExtra("return_home_dim_start_ns", startNanos)
-                    .putExtra("return_home_dim_release_ms", durationMs);
-            Bundle options = BroadcastOptions.makeBasic()
-                    .setShareIdentityEnabled(true)
-                    .toBundle();
-            application.sendBroadcast(intent, null, options);
-        } catch (Throwable throwable) {
-            moduleLog(Log.WARN, TAG, "Failed to send RETURN_TO_HOME dim release", throwable);
-        }
-    }
-
-    protected void releaseReturnHomeScrim(ReturnHomeScrim scrim, ReturnHomeHandoff handoff) {
         if (returnHomeScrim == scrim) {
             returnHomeScrim = null;
         }
         float dimStart = RETURN_HOME_SCRIM_DIM_ALPHA * scrim.amount;
         float blurStart = RETURN_HOME_SCRIM_BLUR_PX * scrim.amount;
-        long startNanos = System.nanoTime() + RETURN_HOME_SCRIM_DIM_START_LEAD_MS * 1_000_000L;
-        if (handoff != null) {
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(RETURN_HOME_SCRIM_BLUR_RELEASE_MS);
+        animator.setInterpolator(null);
+        animator.addUpdateListener(value -> {
+            if (!scrim.root.isValid()) {
+                value.cancel();
+                return;
+            }
+            float elapsed = value.getAnimatedFraction() * RETURN_HOME_SCRIM_BLUR_RELEASE_MS;
+            float dim = 1f - Math.min(1f, elapsed / RETURN_HOME_SCRIM_DIM_RELEASE_MS);
+            float blur = 1f - value.getAnimatedFraction();
             try {
-                sendReturnHomeDimRelease((Context) readField(handoff.animation, "mContext"),
-                        handoff, startNanos, RETURN_HOME_SCRIM_DIM_RELEASE_MS);
+                SurfaceControl.Transaction t = new SurfaceControl.Transaction();
+                t.setAlpha(scrim.dim, dimStart * dim);
+                invokeMethod(t, "setBackgroundBlurRadius",
+                        new Class<?>[]{SurfaceControl.class, int.class},
+                        new Object[]{scrim.blur, Integer.valueOf(Math.round(blurStart * blur))});
+                t.apply();
             } catch (Throwable throwable) {
-                moduleLog(Log.WARN, TAG, "Failed to notify RETURN_TO_HOME dim release",
-                        throwable);
+                moduleLog(Log.WARN, TAG, "RETURN_TO_HOME scrim release failed", throwable);
+                value.cancel();
             }
-        }
-        if (RETURN_HOME_SCRIM_DIM_START_LEAD_MS <= 0L
-                && RETURN_HOME_SCRIM_DIM_RELEASE_MS <= 0L
-                && RETURN_HOME_SCRIM_BLUR_RELEASE_MS <= 0L) {
-            try {
-                removeReturnHomeScrim(scrim);
-            } catch (Exception exception) {
-                moduleLog(Log.WARN, TAG, "Failed to remove RETURN_TO_HOME scrim", exception);
-            }
-            return;
-        }
-        Choreographer choreographer = Choreographer.getInstance();
-        Choreographer.FrameCallback callback = new Choreographer.FrameCallback() {
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
             @Override
-            public void doFrame(long frameTimeNanos) {
-                if (!scrim.root.isValid()) {
-                    return;
-                }
-                float elapsedMs = (frameTimeNanos - startNanos) / 1_000_000f;
-                if (elapsedMs < 0f) {
-                    choreographer.postFrameCallback(this);
-                    return;
-                }
-                float dim = RETURN_HOME_SCRIM_DIM_RELEASE_MS <= 0L
-                        ? 0f : 1f - Math.min(1f, elapsedMs / RETURN_HOME_SCRIM_DIM_RELEASE_MS);
-                float blur = RETURN_HOME_SCRIM_BLUR_RELEASE_MS <= 0L
-                        ? 0f : 1f - Math.min(1f, elapsedMs / RETURN_HOME_SCRIM_BLUR_RELEASE_MS);
+            public void onAnimationEnd(Animator ended) {
                 try {
-                    SurfaceControl.Transaction t = new SurfaceControl.Transaction();
-                    t.setAlpha(scrim.dim, dimStart * dim);
-                    invokeMethod(t, "setBackgroundBlurRadius",
-                            new Class<?>[]{SurfaceControl.class, int.class},
-                            new Object[]{scrim.blur,
-                                    Integer.valueOf(Math.round(blurStart * blur))});
-                    t.apply();
-                } catch (Throwable throwable) {
-                    moduleLog(Log.WARN, TAG, "RETURN_TO_HOME scrim release failed", throwable);
-                    return;
-                }
-                if (elapsedMs >= RETURN_HOME_SCRIM_BLUR_RELEASE_MS) {
-                    try {
-                        removeReturnHomeScrim(scrim);
-                    } catch (Exception exception) {
-                        moduleLog(Log.WARN, TAG, "Failed to remove RETURN_TO_HOME scrim",
-                                exception);
-                    }
-                } else {
-                    choreographer.postFrameCallback(this);
+                    removeReturnHomeScrim(scrim);
+                } catch (Exception exception) {
+                    moduleLog(Log.WARN, TAG, "Failed to remove RETURN_TO_HOME scrim",
+                            exception);
                 }
             }
-        };
-        choreographer.postFrameCallback(callback);
+        });
+        animator.start();
     }
 
     /** If the release never runs, never leave the scrim behind. */

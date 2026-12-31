@@ -154,6 +154,8 @@ void Dart(const char* path) {
     Hex("dart.preview.blur_ctrl_slot", preview.blur_ctrl_slot_offset);
     Hex("dart.preview.blur_ctrl_key", preview.blur_ctrl_key_pool_offset);
     Hex("dart.preview.blur_mode_recents", preview.blur_mode_recents_pool_offset);
+    Hex("dart.preview.pop_stale", preview.pop_stale_route_offset);
+    Hex("dart.preview.pop_stale_frame", preview.pop_stale_route_frame_size);
 }
 
 void Launcher(const char* path) {

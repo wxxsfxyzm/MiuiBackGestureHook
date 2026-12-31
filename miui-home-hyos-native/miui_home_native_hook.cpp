@@ -163,11 +163,11 @@ __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_prev
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_active_count = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_pending_cmd = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_synthetic_wakeups = 0;
-__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_active_state = 0;
 __attribute__((used, visibility("hidden"))) volatile uint64_t g_return_home_preview_guard_until_cntvct = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_launcher_owned_scrim_published = 0;
-int32_t g_return_home_preview_last_committed_task = -1;
-int64_t g_return_home_preview_last_committed_ms = 0;
+return_home::Preview g_return_home_preview{};
+// Three missed SystemUI heartbeats.
+constexpr uint64_t kReturnHomePreviewGuardMs = 1200u;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_mgr_slot = 0;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_detector_slot = 0;
 __attribute__((used, visibility("hidden"))) uint32_t g_rhp_getx_slot = 0;
@@ -616,11 +616,9 @@ void ResetDartStateOwnerForProcess(int32_t process_pid) {
     AtomicStore(&g_return_home_preview_active_count, uint32_t{0});
     AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
     AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
-    AtomicStore(&g_return_home_preview_active_state, uint32_t{0});
     AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
     AtomicStore(&g_return_home_launcher_owned_scrim_published, uint32_t{0});
-    AtomicStore(&g_return_home_preview_last_committed_task, int32_t{-1});
-    AtomicStore(&g_return_home_preview_last_committed_ms, int64_t{0});
+    g_return_home_preview = {};
     g_island_pose = {};
     g_return_home_handoff = {};
     const int32_t inherited_event_fd =
@@ -1108,6 +1106,7 @@ const miui_home_profiles::LauncherProfile* CurrentDartFeatureProfile() {
 
 bool HandleRuntimeStatusQuery(void* intent);
 bool HandleReturnHomeHandoff(void* intent);
+void DispatchReturnHomePreview(return_home::PreviewCommand command);
 void PublishDrawerStateForCurrentGeneration();
 void PublishOverviewStateForCurrentGeneration();
 void PublishHomeSurfaceStateForCurrentGeneration();
@@ -1293,11 +1292,15 @@ void ObserveArbiterStateIntent(void* intent) {
             AtomicLoad(&g_contextual_search_enabled) !=
                     (contextual_search_enabled ? uint32_t{1} : uint32_t{0}))
         g_contextual_motion_gate.invalidate();
+    auto preview_command = return_home::PreviewCommand::None;
     if (generation > current) {
         return_home::invalidate(g_return_home_handoff, g_island_pose);
+        preview_command = return_home::abandonPreview(g_return_home_preview);
+        AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
         AtomicStore(&g_systemui_arbiter_generation, generation);
     }
     pthread_mutex_unlock(&g_return_home_handoff_lock);
+    DispatchReturnHomePreview(preview_command);
     AtomicStore(&g_systemui_arbiter_ready, ready ? uint32_t{1} : uint32_t{0});
     __atomic_store_n(&g_contextual_search_enabled,
                      contextual_search_enabled ? uint32_t{1} : uint32_t{0},
@@ -2279,6 +2282,19 @@ void ArmReturnHomePopStaleGuard(uint64_t duration_ms) {
     AtomicStore(&g_return_home_preview_guard_until_cntvct, deadline);
 }
 
+void DispatchReturnHomePreview(return_home::PreviewCommand command) {
+    if (command == return_home::PreviewCommand::None ||
+            AtomicLoad(&g_return_home_preview_ready) == 0u ||
+            g_scene_signal_interrupt_fn == nullptr) return;
+    __atomic_store_n(&g_return_home_preview_pending_cmd,
+                     static_cast<uint32_t>(command), __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_return_home_preview_synthetic_wakeups, 1u, __ATOMIC_ACQ_REL);
+    const int32_t rc = g_scene_signal_interrupt_fn();
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+            "dispatched RETURN_TO_HOME Dart preview command=%u rc=%d",
+            static_cast<uint32_t>(command), rc);
+}
+
 // Returns true only for an authenticated SystemUI handoff intent.
 bool HandleReturnHomeHandoff(void* intent) {
     IntentGetSenderPackageFn get_sender =
@@ -2308,42 +2324,28 @@ bool HandleReturnHomeHandoff(void* intent) {
             Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME preview");
             return true;
         }
-        if (AtomicLoad(&g_return_home_preview_ready) == 0u ||
-                g_scene_signal_interrupt_fn == nullptr) {
+        int64_t sequence = 0;
+        if (!ReadNativeI64(extras, "return_home_sequence", &sequence) || sequence <= 0) {
+            Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME preview without a session");
             return true;
         }
-        int32_t preview_task_id = -1;
-        ReadNativeI32(extras, "return_home_task_id", &preview_task_id);
-        if (active && preview_task_id > 0) {
-            const int32_t committed_task =
-                    AtomicLoad(&g_return_home_preview_last_committed_task);
-            const int64_t committed_ms =
-                    AtomicLoad(&g_return_home_preview_last_committed_ms);
-            if (committed_task == preview_task_id && committed_ms > 0 &&
-                    MonotonicMillis() - committed_ms <= 250) {
-                // Drop a stale in-flight heartbeat arriving right after commit handoff.
-                return true;
+        auto command = return_home::PreviewCommand::None;
+        pthread_mutex_lock(&g_return_home_handoff_lock);
+        if (generation == AtomicLoad(&g_systemui_arbiter_generation) &&
+                AtomicLoad(&g_return_home_preview_ready) != 0u) {
+            command = active
+                    ? return_home::startPreview(g_return_home_preview, generation, sequence)
+                    : return_home::cancelPreview(g_return_home_preview, generation, sequence);
+            if (active && g_return_home_preview.state == return_home::Preview::Active &&
+                    g_return_home_preview.matches(generation, sequence)) {
+                // Each heartbeat renews the route guard, so a lost owner lets it lapse.
+                ArmReturnHomePopStaleGuard(kReturnHomePreviewGuardMs);
+            } else if (command == return_home::PreviewCommand::Close) {
+                AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
             }
         }
-        const uint32_t target_state = active ? 1u : 0u;
-        const uint32_t prev_state = __atomic_exchange_n(
-                &g_return_home_preview_active_state, target_state,
-                __ATOMIC_ACQ_REL);
-        if (prev_state == target_state) {
-            // Heartbeat or redundant exit; do not re-trigger Dart scene transition.
-            return true;
-        }
-        if (!active) {
-            AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
-        }
-        __atomic_store_n(&g_return_home_preview_pending_cmd,
-                         active ? 1u : 2u, __ATOMIC_RELEASE);
-        __atomic_fetch_add(&g_return_home_preview_synthetic_wakeups, 1u,
-                           __ATOMIC_ACQ_REL);
-        const int32_t rc = g_scene_signal_interrupt_fn();
-        __android_log_print(ANDROID_LOG_INFO, kLogTag,
-                "dispatched RETURN_TO_HOME Dart preview active=%d rc=%d",
-                active ? 1 : 0, rc);
+        pthread_mutex_unlock(&g_return_home_handoff_lock);
+        DispatchReturnHomePreview(command);
         return true;
     }
     bool handoff = false;
@@ -2416,15 +2418,12 @@ bool HandleReturnHomeHandoff(void* intent) {
             {true, task_id, sequence, MonotonicMillis(), left / 100.0f, top / 100.0f,
              right / 100.0f, bottom / 100.0f, generation, 0, IslandDeadline()},
             AtomicLoad(&g_systemui_arbiter_generation));
+    if (accepted) {
+        return_home::commitPreview(g_return_home_preview, generation, sequence);
+        ArmReturnHomePopStaleGuard(600u);
+    }
     pthread_mutex_unlock(&g_return_home_handoff_lock);
     if (!accepted) return true;
-    ArmReturnHomePopStaleGuard(600u);
-    __atomic_store_n(&g_return_home_preview_last_committed_task, task_id,
-                     __ATOMIC_RELEASE);
-    __atomic_store_n(&g_return_home_preview_last_committed_ms, MonotonicMillis(),
-                     __ATOMIC_RELEASE);
-    __atomic_store_n(&g_return_home_preview_pending_cmd, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_return_home_preview_active_state, 0u, __ATOMIC_RELEASE);
     __android_log_print(ANDROID_LOG_INFO, kLogTag,
             "accepted RETURN_TO_HOME handoff task=%d sequence=%lld rect=%d,%d,%d,%d (x100)",
             task_id, static_cast<long long>(sequence), left, top, right, bottom);
@@ -3807,7 +3806,6 @@ void TryInstallReturnHomePreview(
             ? 0u : reinterpret_cast<uintptr_t>(base) + site.pop_stale_route_offset + 16u;
     AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
     AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
-    AtomicStore(&g_return_home_preview_active_state, uint32_t{0});
     AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
     if (InstallInlineHook(
                 base + site.interrupt_wrapper_offset,
