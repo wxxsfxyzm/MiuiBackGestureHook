@@ -706,20 +706,39 @@ bool MatchEditingQuery(const ElfView& view, uintptr_t offset) {
     return modern;
 }
 
+struct HomeSurfaceLayout {
+    uintptr_t notify_offset;
+    uintptr_t refresh_offset;
+    uintptr_t inactive_epilogue;
+    uintptr_t published_epilogue;
+    uint32_t code_size;
+    uint32_t interactable_offset;
+    uint32_t type_from_offset;
+};
+
 bool MatchNotifyBackStatus(const ElfView& view, uintptr_t offset,
-                           uintptr_t* refresh_offset) {
+                           HomeSurfaceLayout* layout) {
     uint32_t code[63]{};
     uintptr_t target = 0u;
-    if (refresh_offset == nullptr ||
+    if (layout == nullptr ||
             !ReadInstructions(view, offset, code, 63u) ||
             code[0] != 0xa9bf79fdu || code[1] != 0xaa0f03fdu ||
-            code[2] != 0xd100a1efu || code[3] != 0xf81f83a1u ||
-            code[4] != 0xd28000a1u || !IsBl(code[5]) ||
-            code[53] != 0xaa1603e0u || code[54] != 0xaa1d03efu ||
-            code[55] != 0xa8c179fdu || code[56] != 0xd65f03c0u ||
-            code[60] != 0xf85f83a1u ||
-            !DecodeBlTarget(offset + 61u * 4u, code[61], &target) ||
-            code[62] != 0xaa0003e1u ||
+            code[2] != 0xd100a1efu || code[3] != 0xf81f83a1u) {
+        return false;
+    }
+    const bool legacy = code[4] == 0xd28000a1u && IsBl(code[5]) &&
+            code[53] == 0xaa1603e0u && code[54] == 0xaa1d03efu &&
+            code[55] == 0xa8c179fdu && code[56] == 0xd65f03c0u &&
+            code[60] == 0xf85f83a1u &&
+            DecodeBlTarget(offset + 61u * 4u, code[61], &target) &&
+            code[62] == 0xaa0003e1u;
+    const bool compact = !legacy && code[4] == 0xd2800061u && IsBl(code[5]) &&
+            code[45] == 0xaa1603e0u && code[46] == 0xaa1d03efu &&
+            code[47] == 0xa8c179fdu && code[48] == 0xd65f03c0u &&
+            code[50] == 0xf85f83a1u &&
+            DecodeBlTarget(offset + 51u * 4u, code[51], &target) &&
+            code[52] == 0xaa0003e1u;
+    if ((!legacy && !compact) ||
             !Contains(view, target, 2u * sizeof(uint32_t), PF_R | PF_X)) {
         return false;
     }
@@ -729,12 +748,18 @@ bool MatchNotifyBackStatus(const ElfView& view, uintptr_t offset,
             refresh_prefix[1] != 0xaa0f03fdu) {
         return false;
     }
-    *refresh_offset = target;
+    *layout = {};
+    layout->notify_offset = offset;
+    layout->refresh_offset = target;
+    layout->inactive_epilogue = offset + (legacy ? 53u : 45u) * 4u;
+    layout->published_epilogue = offset + (legacy ? 109u : 107u) * 4u;
+    layout->code_size = (legacy ? 113u : 111u) * 4u;
+    layout->interactable_offset = legacy ? 27u : 19u;
+    layout->type_from_offset = legacy ? 31u : 23u;
     return true;
 }
 
-bool MatchHomeSurfacePublication(const ElfView& view, uintptr_t notify,
-                                 uintptr_t* published_epilogue) {
+bool MatchHomeSurfacePublication(const ElfView& view, HomeSurfaceLayout* layout) {
     // This native String equality fast path independently proves the layout
     // read by the observer: tagged OneByteString CID 94, Smi length at +7,
     // bytes at +15. A changed Dart ABI must not leave a guessed heap reader.
@@ -744,39 +769,68 @@ bool MatchHomeSurfacePublication(const ElfView& view, uintptr_t notify,
             0x54000281u, 0xf8407002u, 0xf8407030u, 0xeb10005fu,
             0x54000181u, 0x9341fc42u, 0x91001c42u, 0x9343fc42u,
             0x91003c00u, 0x91003c21u};
+    if (layout == nullptr) return false;
+    const uintptr_t notify = layout->notify_offset;
+    const bool legacy = layout->interactable_offset == 27u;
     uint32_t code[113]{};
     uintptr_t first_equals = 0u;
     uintptr_t second_equals = 0u;
     uintptr_t type_from = 0u;
     uintptr_t publish = 0u;
-    if (published_epilogue == nullptr ||
-            !ReadInstructions(view, notify, code, 113u)) return false;
-    if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
-            code[8] != 0xb800f001u ||
-            code[49] != 0xf85f03a2u || code[50] != 0xb8413040u ||
-            code[51] != 0x8b1c8000u || code[52] != 0x362000a0u ||
-            !IsDartReturnEpilogue(view, notify + 53u * 4u, kDartReturnX22) ||
-            code[62] != 0xaa0003e1u || code[63] != 0xf85f03a0u ||
-            code[64] != 0xb801b001u || code[65] != 0xaa0103e2u ||
-            code[66] != 0xf85f83a1u ||
-            !DecodeBlTarget(notify + 67u * 4u, code[67], &type_from) ||
-            code[68] != 0xaa0003e1u || code[69] != 0xf85f03a2u ||
-            code[70] != 0xb801f040u ||
-            !DecodeBlTarget(notify + 80u * 4u, code[80], &first_equals) ||
-            !DecodeBlTarget(notify + 88u * 4u, code[88], &second_equals) ||
-            first_equals != second_equals ||
-            !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
-            memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
-            code[103] != 0xf85f03a0u || code[104] != 0xb841b001u ||
-            code[105] != 0x8b1c8021u || code[106] != 0xb841f002u ||
-            code[107] != 0x8b1c8042u ||
-            !DecodeBlTarget(notify + 108u * 4u, code[108], &publish) ||
-            !Contains(view, type_from, 4u, PF_R | PF_X) ||
-            !Contains(view, publish, 4u, PF_R | PF_X) ||
-            !IsDartReturnEpilogue(view, notify + 109u * 4u, kDartReturnX22)) {
-        return false;
+    if (!ReadInstructions(view, notify, code, layout->code_size / 4u)) return false;
+    if (legacy) {
+        if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
+                code[8] != 0xb800f001u ||
+                code[49] != 0xf85f03a2u || code[50] != 0xb8413040u ||
+                code[51] != 0x8b1c8000u || code[52] != 0x362000a0u ||
+                !IsDartReturnEpilogue(view, notify + 53u * 4u, kDartReturnX22) ||
+                code[62] != 0xaa0003e1u || code[63] != 0xf85f03a0u ||
+                code[64] != 0xb801b001u || code[65] != 0xaa0103e2u ||
+                code[66] != 0xf85f83a1u ||
+                !DecodeBlTarget(notify + 67u * 4u, code[67], &type_from) ||
+                code[68] != 0xaa0003e1u || code[69] != 0xf85f03a2u ||
+                code[70] != 0xb801f040u ||
+                !DecodeBlTarget(notify + 80u * 4u, code[80], &first_equals) ||
+                !DecodeBlTarget(notify + 88u * 4u, code[88], &second_equals) ||
+                first_equals != second_equals ||
+                !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
+                memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
+                code[103] != 0xf85f03a0u || code[104] != 0xb841b001u ||
+                code[105] != 0x8b1c8021u || code[106] != 0xb841f002u ||
+                code[107] != 0x8b1c8042u ||
+                !DecodeBlTarget(notify + 108u * 4u, code[108], &publish) ||
+                !Contains(view, type_from, 4u, PF_R | PF_X) ||
+                !Contains(view, publish, 4u, PF_R | PF_X) ||
+                !IsDartReturnEpilogue(view, notify + 109u * 4u, kDartReturnX22)) {
+            return false;
+        }
+    } else {
+        if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
+                code[8] != 0xb800f001u ||
+                code[26] != 0xb8427001u || code[27] != 0x8b1c8021u ||
+                code[28] != 0x362002a1u ||
+                !IsDartReturnEpilogue(view, notify + 45u * 4u, kDartReturnX22) ||
+                code[52] != 0xaa0003e1u || code[53] != 0xf85f03a0u ||
+                code[54] != 0xb8013001u || code[55] != 0xaa0103e2u ||
+                code[56] != 0xf85f83a1u ||
+                !DecodeBlTarget(notify + 57u * 4u, code[57], &type_from) ||
+                code[58] != 0xaa0003e1u || code[59] != 0xf85f03a2u ||
+                code[60] != 0xb8017040u ||
+                !DecodeBlTarget(notify + 70u * 4u, code[70], &first_equals) ||
+                !DecodeBlTarget(notify + 78u * 4u, code[78], &second_equals) ||
+                first_equals != second_equals ||
+                !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
+                memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
+                code[101] != 0xf85f03a0u || code[102] != 0xb8413001u ||
+                code[103] != 0x8b1c8021u || code[104] != 0xb8417002u ||
+                code[105] != 0x8b1c8042u ||
+                !DecodeBlTarget(notify + 106u * 4u, code[106], &publish) ||
+                !Contains(view, type_from, 4u, PF_R | PF_X) ||
+                !Contains(view, publish, 4u, PF_R | PF_X) ||
+                !IsDartReturnEpilogue(view, notify + 107u * 4u, kDartReturnX22)) {
+            return false;
+        }
     }
-    *published_epilogue = notify + 109u * 4u;
     return true;
 }
 
@@ -1272,21 +1326,19 @@ bool ResolveDartFeatureProfile(
 
     diagnostics->stage = ResolveStage::kResolvingEditing;
     EditingCandidate editing{};
-    uintptr_t editing_refresh = 0u;
-    uintptr_t home_surface_notify = 0u;
-    uintptr_t home_surface_published = 0u;
+    HomeSurfaceLayout home_surface{};
     uint32_t editing_notify_candidates = 0u;
     ForEachDartEntry(view, 63u * 4u, [&](uintptr_t offset) {
-        uintptr_t refresh = 0u;
-        if (MatchNotifyBackStatus(view, offset, &refresh)) {
+        HomeSurfaceLayout candidate{};
+        if (MatchNotifyBackStatus(view, offset, &candidate)) {
             Increment(&editing_notify_candidates);
-            editing_refresh = refresh;
-            home_surface_notify = offset;
+            home_surface = candidate;
         }
     });
     if (editing_notify_candidates == 1u &&
-            MatchHomeSurfacePublication(view, home_surface_notify, &home_surface_published) &&
-            editing_refresh <= UINTPTR_MAX - 0x500u) {
+            MatchHomeSurfacePublication(view, &home_surface) &&
+            home_surface.refresh_offset <= UINTPTR_MAX - 0x500u) {
+        const uintptr_t editing_refresh = home_surface.refresh_offset;
         const uintptr_t refresh_end = editing_refresh + 0x500u;
         ForEachDartEntry(view, 16u * 4u, [&](uintptr_t query) {
                 if (MatchEditingQuery(view, query)) {
@@ -1379,14 +1431,15 @@ bool ResolveDartFeatureProfile(
     profile.dart_drawer_transition_epilogue_offset = drawer_epilogue;
     profile.dart_overview_enter_epilogue_offset = enter_epilogue;
     profile.dart_overview_exit_epilogue_offset = exit_epilogue;
-    profile.dart_home_surface_notify_offset = home_surface_notify;
-    profile.dart_home_surface_notify_code_size =
-            home_surface_published + 16u - home_surface_notify;
-    memcpy(storage->home_surface_notify_code, base + home_surface_notify,
+    profile.dart_home_surface_notify_offset = home_surface.notify_offset;
+    profile.dart_home_surface_notify_code_size = home_surface.code_size;
+    memcpy(storage->home_surface_notify_code, base + home_surface.notify_offset,
            profile.dart_home_surface_notify_code_size);
     profile.dart_home_surface_notify_code = storage->home_surface_notify_code;
-    profile.dart_home_surface_inactive_epilogue_offset = home_surface_notify + 53u * 4u;
-    profile.dart_home_surface_published_epilogue_offset = home_surface_published;
+    profile.dart_home_surface_inactive_epilogue_offset = home_surface.inactive_epilogue;
+    profile.dart_home_surface_published_epilogue_offset = home_surface.published_epilogue;
+    profile.dart_home_surface_interactable_offset = home_surface.interactable_offset;
+    profile.dart_home_surface_type_from_offset = home_surface.type_from_offset;
 
     diagnostics->drawer_progress_end_offset = drawer.offset;
     diagnostics->drawer_transition_complete_offset = transition_offset;
@@ -1399,10 +1452,9 @@ bool ResolveDartFeatureProfile(
     diagnostics->drawer_transition_epilogue_offset = drawer_epilogue;
     diagnostics->overview_enter_epilogue_offset = enter_epilogue;
     diagnostics->overview_exit_epilogue_offset = exit_epilogue;
-    diagnostics->home_surface_notify_offset = home_surface_notify;
-    diagnostics->home_surface_inactive_epilogue_offset =
-            profile.dart_home_surface_inactive_epilogue_offset;
-    diagnostics->home_surface_published_epilogue_offset = home_surface_published;
+    diagnostics->home_surface_notify_offset = home_surface.notify_offset;
+    diagnostics->home_surface_inactive_epilogue_offset = home_surface.inactive_epilogue;
+    diagnostics->home_surface_published_epilogue_offset = home_surface.published_epilogue;
     diagnostics->all_apps_state_slot_offset = drawer.all_apps_slot;
     diagnostics->home_state_slot_offset = drawer.home_slot;
     diagnostics->stage = ResolveStage::kComplete;

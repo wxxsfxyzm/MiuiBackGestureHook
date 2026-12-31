@@ -116,6 +116,10 @@ __attribute__((used, visibility("hidden")))
 volatile uint32_t g_dart_overview_exit_retiring = 0;
 __attribute__((used, visibility("hidden")))
 volatile uint32_t g_dart_editing_retiring = 0;
+__attribute__((used, visibility("hidden")))
+uint32_t g_home_surface_interactable_offset = 0;
+__attribute__((used, visibility("hidden")))
+uint32_t g_home_surface_type_from_offset = 0;
 __attribute__((used)) volatile uint32_t g_dart_remap_pending_mask = 0;
 __attribute__((used)) volatile uint32_t g_dart_remap_repair_in_flight = 0;
 __attribute__((used, visibility("hidden")))
@@ -3862,9 +3866,16 @@ bool TryInstallDartEditingStateHook(
     bool valid = ResolveDartProfileBase(dart_handle, profile, &dart_base) &&
             profile->dart_home_surface_notify_offset != 0u &&
             profile->dart_home_surface_notify_code != nullptr &&
-            profile->dart_home_surface_notify_code_size == 113u * 4u &&
-            sites[0] == profile->dart_home_surface_notify_offset + 53u * 4u &&
-            sites[1] == profile->dart_home_surface_notify_offset + 109u * 4u &&
+            ((profile->dart_home_surface_notify_code_size == 113u * 4u &&
+              sites[0] == profile->dart_home_surface_notify_offset + 53u * 4u &&
+              sites[1] == profile->dart_home_surface_notify_offset + 109u * 4u &&
+              profile->dart_home_surface_interactable_offset == 27u &&
+              profile->dart_home_surface_type_from_offset == 31u) ||
+             (profile->dart_home_surface_notify_code_size == 111u * 4u &&
+              sites[0] == profile->dart_home_surface_notify_offset + 45u * 4u &&
+              sites[1] == profile->dart_home_surface_notify_offset + 107u * 4u &&
+              profile->dart_home_surface_interactable_offset == 19u &&
+              profile->dart_home_surface_type_from_offset == 23u)) &&
             MatchesCode(dart_base, profile->dart_home_surface_notify_offset,
                         profile->dart_home_surface_notify_code,
                         profile->dart_home_surface_notify_code_size) &&
@@ -3912,6 +3923,8 @@ bool TryInstallDartEditingStateHook(
     }
     AtomicStore(&g_dart_app_handle, dart_handle);
     AtomicStore(&g_dart_app_base, dart_base);
+    g_home_surface_interactable_offset = profile->dart_home_surface_interactable_offset;
+    g_home_surface_type_from_offset = profile->dart_home_surface_type_from_offset;
     AtomicStore(&g_editing_state_hook_state, uint32_t{3});
     AtomicStore(&g_dart_editing_retiring, uint32_t{0});
     AtomicStore(&g_dart_editing_install_in_flight, uint32_t{0});

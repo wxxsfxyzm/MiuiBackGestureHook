@@ -218,7 +218,12 @@ MiuiHomeHyosDartHomeSurfacePublishedEpilogueHook:
     ldur w14, [x12, #15]
     cmp w14, w13
     b.ne .Lhome_surface_inactive
-    ldur w8, [x12, #27]
+    adrp x13, g_home_surface_interactable_offset
+    add x13, x13, :lo12:g_home_surface_interactable_offset
+    ldr w14, [x13]
+    cbz w14, .Lhome_surface_inactive
+    add x14, x12, x14
+    ldr w8, [x14]
     add w14, w22, #0x20
     cmp w8, w14
     b.eq .Lhome_surface_read_source
@@ -226,7 +231,12 @@ MiuiHomeHyosDartHomeSurfacePublishedEpilogueHook:
     cmp w8, w14
     b.ne .Lhome_surface_inactive
 .Lhome_surface_read_source:
-    ldur w12, [x12, #31]
+    adrp x13, g_home_surface_type_from_offset
+    add x13, x13, :lo12:g_home_surface_type_from_offset
+    ldr w14, [x13]
+    cbz w14, .Lhome_surface_inactive
+    add x14, x12, x14
+    ldr w12, [x14]
     add x12, x12, x28, lsl #32
     tbz w12, #0, .Lhome_surface_inactive
     cmp w12, w22
