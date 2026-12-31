@@ -233,6 +233,12 @@ component, so launcher-owned settings do not become idle Home by package-name in
 - Native/Dart resolution validates the current image and exact ABI/layout, never inferring a
   live object from a historical offset. Optional resolution failure leaves unrelated paths intact.
   Assembly observations bind to owner epochs; retirement/remap repair waits for active observers.
+- A driver hook deliberately calls Dart, unlike an observer. It enters at a proven function entry
+  on the owning mutator, restores the OS stack before the first call and keeps every Dart stack
+  slot it owns a valid tagged value, because its frame has no Dart stack map. Prove each callee's
+  ABI from the current image. A thrown exception must not leak active counts or block retirement,
+  and unresolved or failed paths keep the original behavior. Confirm it with a GC stress run on
+  a real device; incidental GC during ordinary testing is not sufficient.
 - Formal native side-handoff proof is one activation and one fresh formal gesture with matching
   accepted-DOWN, SystemUI acceptance/pilfer and Shell start in the same capture. An optional
   readiness warmup is a separate sample. Compilation, visuals and counters prove narrower facts.

@@ -66,8 +66,11 @@ This LSPosed API-102 module restores Xiaomi/MIUI back gestures and optional syst
 - Resolve new native/Dart hooks from the current mapped image and prove ABI, layout and call
   relationships. Do not introduce launcher-version offsets or guessed layouts. Ambiguity
   preserves original behavior and disables only the unresolved optional extension.
-- Assembly observers preserve live registers and NZCV and make no Dart/C++ calls. Invalidate
-  stale observations and drain active observers before changing their owner/configuration.
+- Assembly observers (mid-function or epilogue hooks) preserve live registers and NZCV and make
+  no Dart/C++ calls: a call may reach a safepoint, move objects or throw. Invalidate stale
+  observations and drain active observers before changing their owner/configuration.
+- Driver hooks may call Dart only from a proven function entry on the owning mutator, under the
+  [driver-hook contract](docs/runtime-contracts.md#lifecycle-and-evidence).
 
 ## Optional features and user state
 
@@ -112,11 +115,10 @@ This LSPosed API-102 module restores Xiaomi/MIUI back gestures and optional syst
   handing over an artifact. Preserve API-102 hot-reload verification after installation.
 - Copy each verified Release APK to the ignored
   `out/releases/MiuiBackGestureHook-<versionName>-<versionCode>-<shortCommit>-release.apk`.
-- Keep native test revisions in separate stashes. Sign commits after required validation;
-  device behavior changes need real-device confirmation, not just compilation or counters.
-- Formal side-handoff evidence requires exactly one fresh gesture in a captured session
-  proving matching native accepted-DOWN, SystemUI acceptance/pilfer and Shell start. Capture
-  any readiness warmup separately; visuals or a hook counter alone are not takeover proof.
+- Sign commits after required validation; device behavior changes need real-device
+  confirmation, not just compilation or counters.
+- Claims of formal side-handoff takeover follow the evidence rule in the runtime contracts;
+  other device tests may use as many gestures as they need.
 - Use LSPosed/module diagnostics rather than direct `android.util.Log` writes.
 
 ## Documentation and artifacts
