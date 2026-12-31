@@ -7088,6 +7088,7 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                 returnHomeHandoffSequence.incrementAndGet(),
                 returnHomePreviewLauncherOwned);
         returnHomeHandoff = handoff;
+        stopReturnHomePreviewHeartbeat();
         moduleLog(Log.INFO, TAG, "Committed RETURN_TO_HOME preview"
                 + ", taskId=" + handoff.taskId
                 + ", rect=" + handoff.rect.toShortString()

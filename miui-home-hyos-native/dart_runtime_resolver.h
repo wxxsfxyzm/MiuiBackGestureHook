@@ -83,6 +83,37 @@ struct ContextualActionSite {
 // derive frame/pool locations from that graph instead of a launcher version.
 bool ResolveContextualActionSite(const uint8_t* base, ContextualActionSite* site);
 
+struct ReturnHomePreviewSite {
+    uintptr_t interrupt_wrapper_offset;
+    uintptr_t interrupt_callee_offset;
+    uint32_t manager_slot_offset;
+    uintptr_t detect_fn_offset;
+    uint32_t detector_slot_offset;
+    uint32_t getx_slot_offset;
+    uintptr_t getx_find_fn_offset;
+    uint32_t detector_getx_key_pool_offset;
+    uint32_t getx_arg_desc_pool_offset;
+    uint32_t arg_desc_pool_offset;
+    uint32_t home_scene_pool_offset;
+    uint32_t app_scene_pool_offset;
+    uint32_t open_signal_pool_offset;
+    uint32_t close_signal_pool_offset;
+    // Optional instant frame-0 blur snap (LauncherBlurGetxController.setTo with
+    // BlurLayerParams.appState). Zeroed when unavailable; preview still works.
+    uintptr_t blur_app_params_fn_offset;
+    uintptr_t blur_set_to_fn_offset;
+    uint32_t blur_ctrl_slot_offset;
+    uint32_t blur_ctrl_key_pool_offset;
+    uint32_t blur_mode_recents_pool_offset;
+};
+
+// Optional Route A return-home preview site for stock MiuiHome Dart runtime.
+// Resolves the unique zero-arg onDynamicAnimInterruptBySystemUi closure
+// wrapper and the shared SceneTransitionDetectorService.detectSceneTransition
+// entry point (plus its home->app open/close signal pool offsets) strictly
+// from structural AOT instruction relationships.
+bool ResolveReturnHomePreviewSite(const uint8_t* base, ReturnHomePreviewSite* site);
+
 // Resolves the Dart AOT callback family directly from the currently mapped
 // libapp.so. No manifest address or companion-process configuration is used.
 // Every callback must be unique and must share the expected AOT call/pool

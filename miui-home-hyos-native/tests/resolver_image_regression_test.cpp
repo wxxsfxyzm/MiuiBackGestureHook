@@ -129,6 +129,31 @@ void Dart(const char* path) {
     Hex("dart.action.cts_pool", site.cts_pool_offset);
     printf("dart.action.displaced=%08x/%08x/%08x/%08x\n", site.displaced[0], site.displaced[1],
            site.displaced[2], site.displaced[3]);
+
+    miui_home_dart_profile::ReturnHomePreviewSite preview{};
+    start = std::chrono::steady_clock::now();
+    const bool preview_ok = miui_home_dart_profile::ResolveReturnHomePreviewSite(base, &preview);
+    fprintf(stderr, "dart return-home preview: %.1f ms\n", Millis(start));
+    printf("dart.preview.ok=%d\n", preview_ok);
+    Hex("dart.preview.wrapper", preview.interrupt_wrapper_offset);
+    Hex("dart.preview.callee", preview.interrupt_callee_offset);
+    Hex("dart.preview.mgr_slot", preview.manager_slot_offset);
+    Hex("dart.preview.detect_fn", preview.detect_fn_offset);
+    Hex("dart.preview.detector_slot", preview.detector_slot_offset);
+    Hex("dart.preview.getx_slot", preview.getx_slot_offset);
+    Hex("dart.preview.getx_find_fn", preview.getx_find_fn_offset);
+    Hex("dart.preview.getx_key", preview.detector_getx_key_pool_offset);
+    Hex("dart.preview.getx_arg", preview.getx_arg_desc_pool_offset);
+    Hex("dart.preview.arg_desc", preview.arg_desc_pool_offset);
+    Hex("dart.preview.home_scene", preview.home_scene_pool_offset);
+    Hex("dart.preview.app_scene", preview.app_scene_pool_offset);
+    Hex("dart.preview.open_signal", preview.open_signal_pool_offset);
+    Hex("dart.preview.close_signal", preview.close_signal_pool_offset);
+    Hex("dart.preview.blur_app_params_fn", preview.blur_app_params_fn_offset);
+    Hex("dart.preview.blur_set_to_fn", preview.blur_set_to_fn_offset);
+    Hex("dart.preview.blur_ctrl_slot", preview.blur_ctrl_slot_offset);
+    Hex("dart.preview.blur_ctrl_key", preview.blur_ctrl_key_pool_offset);
+    Hex("dart.preview.blur_mode_recents", preview.blur_mode_recents_pool_offset);
 }
 
 void Launcher(const char* path) {
@@ -188,6 +213,16 @@ void Launcher(const char* path) {
     printf("launcher.sf_anim.layout=%u/%u,%u,%u/%u,%u,%u/%u,%u/%u,%u\n", layout.anim_type,
            layout.w_start, layout.w_end, layout.w_velocity, layout.h_start, layout.h_end, layout.h_velocity,
            layout.cx_start, layout.cx_end, layout.cy_start, layout.cy_end);
+
+    miui_home_runtime_profile::SceneSignalEmitLayout signal{};
+    start = std::chrono::steady_clock::now();
+    const bool sig_ok = miui_home_runtime_profile::ResolveSceneSignalEmit(base, &signal);
+    fprintf(stderr, "launcher scene signal emit: %.1f ms\n", Millis(start));
+    printf("launcher.scene_signal.ok=%d\n", sig_ok);
+    Hex("launcher.scene_signal.emit", signal.emit_offset);
+    Hex("launcher.scene_signal.interrupt", signal.interrupt_offset);
+    printf("launcher.scene_signal.size=%u tag=0x%llx\n", signal.signal_size,
+           static_cast<unsigned long long>(signal.interrupt_tag));
 }
 
 }  // namespace
