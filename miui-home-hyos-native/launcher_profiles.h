@@ -75,6 +75,8 @@ struct LauncherProfile {
     size_t dart_home_surface_notify_code_size;
     uintptr_t dart_home_surface_inactive_epilogue_offset;
     uintptr_t dart_home_surface_published_epilogue_offset;
+    uint32_t dart_home_surface_interactable_offset;
+    uint32_t dart_home_surface_type_from_offset;
 
     // Runtime-only contextual long-press closure layout. Zero keeps the
     // captured completion Arc in closure word 0; one means 8.01.03.308+, where

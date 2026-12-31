@@ -2263,4 +2263,156 @@ namespace miui_home_runtime_profile {
         return true;
     }
 
+    namespace {
+
+        constexpr uint8_t kSceneSignalQueuedLog[] = "\x1eSignal queued (total pending: ";
+        constexpr uint8_t kSceneSignalModuleName[] =
+                "app_launcher::api::scene_animation::senders::scene_transition_signal_dispatcher";
+        constexpr uint64_t kSceneSignalInterruptTag = 0x8000000000000006ULL;
+
+        bool IsSubSpImmediateWord(uint32_t word) {
+            // sub sp, sp, #imm12 (shift 0 or 12)
+            return (word & 0xff8003ffu) == 0xd10003ffu;
+        }
+
+        bool FindSignalEntry(const ElfView &view, uintptr_t site,
+                uintptr_t *entry_out) {
+            for (uintptr_t back = 4u; back <= 0x200u && back <= site; back += 4u) {
+                const uintptr_t at = site - back;
+                uint32_t w0 = 0u, w1 = 0u;
+                if (!ReadInstruction(view, at, &w0) ||
+                        !ReadInstruction(view, at + 4u, &w1)) {
+                    return false;
+                }
+                if (IsSubSpImmediateWord(w0) &&
+                        (w1 & 0xffc07fffu) == 0xa9007bfdu /* stp x29, x30, [sp, #off] */) {
+                    *entry_out = at;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool MatchInterruptCaller(const ElfView &view, uintptr_t bl_at,
+                uintptr_t *wrapper_entry) {
+            // onDynamicAnimInterruptBySystemUI:
+            //   sub sp, sp, #imm
+            //   stp x29, x30, [sp, #off]
+            //   add x29, sp, #off
+            //   mov x8, #6
+            //   add x0, sp, #8
+            //   movk x8, #0x8000, lsl #48
+            //   str x8, [sp, #8]
+            //   bl emit
+            //   mov x0, xzr
+            //   ldp x29, x30, [sp, #off]
+            //   add sp, sp, #imm
+            //   ret
+            if (bl_at < 0x1cu) return false;
+            uint32_t w[12]{};
+            for (size_t i = 0u; i < 12u; ++i) {
+                if (!ReadInstruction(view, bl_at - 0x1cu + i * 4u, &w[i])) return false;
+            }
+            if (!IsSubSpImmediateWord(w[0]) ||
+                    (w[1] & 0xffc07fffu) != 0xa9007bfdu ||
+                    (w[2] & 0xffc003ffu) != 0x910003fdu ||
+                    w[3] != 0xd28000c8u /* mov x8, #6 */ ||
+                    w[4] != 0x910023e0u /* add x0, sp, #8 */ ||
+                    w[5] != 0xf2f00008u /* movk x8, #0x8000, lsl #48 */ ||
+                    w[6] != 0xf90007e8u /* str x8, [sp, #8] */ ||
+                    w[8] != 0xaa1f03e0u /* mov x0, xzr */ ||
+                    (w[9] & 0xffc07fffu) != 0xa9407bfdu ||
+                    (w[10] & 0xff8003ffu) != 0x910003ffu ||
+                    w[11] != 0xd65f03c0u /* ret */) {
+                return false;
+            }
+            *wrapper_entry = bl_at - 0x1cu;
+            return true;
+        }
+
+    }  // namespace
+
+    bool ResolveSceneSignalEmit(const uint8_t *base, SceneSignalEmitLayout *layout) {
+        if (layout == nullptr) return false;
+        *layout = {};
+        ElfView view{};
+        uintptr_t queued_str = 0u;
+        uintptr_t module_str = 0u;
+        if (!ParseElf(base, &view) ||
+                !FindUniqueReadOnlyBytes(view, kSceneSignalQueuedLog,
+                        sizeof(kSceneSignalQueuedLog) - 1u, &queued_str) ||
+                !FindUniqueReadOnlyBytes(view, kSceneSignalModuleName,
+                        sizeof(kSceneSignalModuleName) - 1u, &module_str)) {
+            return false;
+        }
+
+        // Locate the unique instruction pair loading queued_str into x0.
+        uintptr_t site = 0u;
+        uint32_t sites = 0u;
+        for (size_t index = 0u; index < view.load_count; ++index) {
+            const LoadSegment &load = view.loads[index];
+            if ((load.flags & (PF_R | PF_X)) != (PF_R | PF_X)) continue;
+            for (uintptr_t at = (load.start + 3u) & ~uintptr_t{3}; at + 8u <= load.end; at += 4u) {
+                uintptr_t target = 0u;
+                if (IsAdrpWord(ScannedWord(view, at), 0u) &&
+                        DecodeAddressPair(view, at, 0u, &target) && target == queued_str) {
+                    site = at;
+                    ++sites;
+                }
+            }
+        }
+        if (sites != 1u) return false;
+
+        uintptr_t emit_entry = 0u;
+        if (!FindSignalEntry(view, site, &emit_entry)) return false;
+
+        // Verify the same function references module_str and copies a fixed
+        // payload size into the queue via `mov w2, #imm`.
+        bool saw_module = false;
+        uint32_t signal_size = 0u;
+        for (uintptr_t at = emit_entry; at + 8u <= site + 0x80u; at += 4u) {
+            uint32_t word = 0u;
+            if (!ReadInstruction(view, at, &word)) return false;
+            if (at > emit_entry && word == 0xd65f03c0u) break;
+            if (IsAdrpWord(word, 9u)) {
+                uintptr_t target = 0u;
+                if (DecodeAddressPair(view, at, 9u, &target) && target == module_str) {
+                    saw_module = true;
+                }
+            }
+            if ((word & 0xffe0001fu) == 0x52800002u /* mov w2, #imm16 */) {
+                const uint32_t imm = (word >> 5u) & 0xffffu;
+                if (imm >= 16u && imm <= 0x400u) {
+                    if (signal_size != 0u && signal_size != imm) return false;
+                    signal_size = imm;
+                }
+            }
+        }
+        if (!saw_module || signal_size == 0u) return false;
+
+        // Require a unique zero-arg interrupt wrapper calling emit with tag 6.
+        uintptr_t interrupt_entry = 0u;
+        uint32_t interrupt_matches = 0u;
+        for (size_t index = 0u; index < view.load_count; ++index) {
+            const LoadSegment &load = view.loads[index];
+            if ((load.flags & (PF_R | PF_X)) != (PF_R | PF_X)) continue;
+            for (uintptr_t at = (load.start + 3u) & ~uintptr_t{3}; at + 4u <= load.end; at += 4u) {
+                uintptr_t target = 0u;
+                if (!DecodeBlTarget(view, at, &target) || target != emit_entry) continue;
+                uintptr_t wrapper = 0u;
+                if (MatchInterruptCaller(view, at, &wrapper)) {
+                    interrupt_entry = wrapper;
+                    ++interrupt_matches;
+                }
+            }
+        }
+        if (interrupt_matches != 1u) return false;
+
+        layout->emit_offset = emit_entry;
+        layout->interrupt_offset = interrupt_entry;
+        layout->signal_size = signal_size;
+        layout->interrupt_tag = kSceneSignalInterruptTag;
+        return true;
+    }
+
 }  // namespace miui_home_runtime_profile

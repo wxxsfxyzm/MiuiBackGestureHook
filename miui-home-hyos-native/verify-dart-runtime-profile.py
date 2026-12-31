@@ -349,21 +349,26 @@ def resolve_dart_runtime_profile(
 
     editing_refreshes = []
     home_notifies = []
-    notify_prefix = (0xA9BF79FD, 0xAA0F03FD, 0xD100A1EF,
-                     0xF81F83A1, 0xD28000A1)
+    notify_prefix = (0xA9BF79FD, 0xAA0F03FD, 0xD100A1EF, 0xF81F83A1)
+    # (allocation size, inactive epilogue, refresh call, published epilogue)
+    notify_layouts = {0xD28000A1: (53, 61, 109), 0xD2800061: (45, 51, 107)}
     for notify_rva, notify in candidates(notify_prefix, 63):
-        refresh_rva = bl_target(notify_rva + 61 * 4, notify[61])
+        layout = notify_layouts.get(notify[4])
+        if layout is None:
+            continue
+        inactive, refresh, _published = layout
+        refresh_rva = bl_target(notify_rva + refresh * 4, notify[refresh])
         if (
             bl_target(notify_rva + 5 * 4, notify[5]) is not None
-            and notify[53:57] == [0xAA1603E0, 0xAA1D03EF,
-                                  0xA8C179FD, 0xD65F03C0]
-            and notify[60] == 0xF85F83A1
+            and notify[inactive:inactive + 4] == [0xAA1603E0, 0xAA1D03EF,
+                                                  0xA8C179FD, 0xD65F03C0]
+            and notify[refresh - 1] == 0xF85F83A1
             and refresh_rva is not None
-            and notify[62] == 0xAA0003E1
+            and notify[refresh + 1] == 0xAA0003E1
             and words(refresh_rva, 2) == [0xA9BF79FD, 0xAA0F03FD]
         ):
             editing_refreshes.append(refresh_rva)
-            home_notifies.append(notify_rva)
+            home_notifies.append((notify_rva, layout))
 
     editing = []
     if len(editing_refreshes) == 1:
@@ -403,8 +408,20 @@ def resolve_dart_runtime_profile(
     )
     enter_epilogue = epilogues[selected_enter[0]]
     exit_epilogue = epilogues[selected_exit[0]]
-    home_notify = home_notifies[0]
-    home_code = words(home_notify, 113)
+    home_notify, (inactive, refresh, published) = home_notifies[0]
+    home_code = words(home_notify, published + 4)
+    compact = published == 107
+    # Object fields: compact stores at +19/+23, the older layout at +27/+31.
+    interactable_store, type_store, interactable_load, type_load = (
+        (0xB8013001, 0xB8017040, 0xB8413001, 0xB8417002) if compact
+        else (0xB801B001, 0xB801F040, 0xB841B001, 0xB841F002)
+    )
+    store = refresh + 1
+    first_equals, second_equals = (70, 78) if compact else (80, 88)
+    early_exit = (
+        home_code[26:29] == [0xB8427001, 0x8B1C8021, 0x362002A1] if compact
+        else home_code[49:53] == [0xF85F03A2, 0xB8413040, 0x8B1C8000, 0x362000A0]
+    )
     string_layout = [
         0xF94005E0, 0xF94001E1, 0xEB01001F, 0x540002E0,
         0x36000281, 0xF85FF030, 0xD34C7E10, 0xF1017A1F,
@@ -412,19 +429,21 @@ def resolve_dart_runtime_profile(
         0x54000181, 0x9341FC42, 0x91001C42, 0x9343FC42,
         0x91003C00, 0x91003C21,
     ]
-    equals = bl_target(home_notify + 80 * 4, home_code[80])
+    equals = bl_target(home_notify + first_equals * 4, home_code[first_equals])
     if (
         home_code[7:9] != [0xF81F03A0, 0xB800F001]
-        or home_code[49:53] != [0xF85F03A2, 0xB8413040, 0x8B1C8000, 0x362000A0]
-        or home_code[62:67] != [0xAA0003E1, 0xF85F03A0, 0xB801B001, 0xAA0103E2, 0xF85F83A1]
-        or bl_target(home_notify + 67 * 4, home_code[67]) is None
-        or home_code[68:71] != [0xAA0003E1, 0xF85F03A2, 0xB801F040]
+        or not early_exit
+        or home_code[store:store + 5]
+        != [0xAA0003E1, 0xF85F03A0, interactable_store, 0xAA0103E2, 0xF85F83A1]
+        or bl_target(home_notify + (store + 5) * 4, home_code[store + 5]) is None
+        or home_code[store + 6:store + 9] != [0xAA0003E1, 0xF85F03A2, type_store]
         or equals is None
-        or bl_target(home_notify + 88 * 4, home_code[88]) != equals
+        or bl_target(home_notify + second_equals * 4, home_code[second_equals]) != equals
         or words(equals, len(string_layout)) != string_layout
-        or home_code[103:108] != [0xF85F03A0, 0xB841B001, 0x8B1C8021, 0xB841F002, 0x8B1C8042]
-        or bl_target(home_notify + 108 * 4, home_code[108]) is None
-        or home_code[109:113] != [0xAA1603E0, *return_tail]
+        or home_code[published - 6:published - 1]
+        != [0xF85F03A0, interactable_load, 0x8B1C8021, type_load, 0x8B1C8042]
+        or bl_target(home_notify + (published - 1) * 4, home_code[published - 1]) is None
+        or home_code[published:published + 4] != [0xAA1603E0, *return_tail]
     ):
         raise ValueError("Dart Home-surface frame/string/publication ABI mismatch")
     if (
@@ -453,8 +472,8 @@ def resolve_dart_runtime_profile(
         "overview_enter_epilogue_offset": enter_epilogue,
         "overview_exit_epilogue_offset": exit_epilogue,
         "home_surface_notify_offset": home_notify,
-        "home_surface_inactive_epilogue_offset": home_notify + 53 * 4,
-        "home_surface_published_epilogue_offset": home_notify + 109 * 4,
+        "home_surface_inactive_epilogue_offset": home_notify + inactive * 4,
+        "home_surface_published_epilogue_offset": home_notify + published * 4,
     }
 
 

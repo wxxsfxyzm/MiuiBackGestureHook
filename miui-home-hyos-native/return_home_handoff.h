@@ -80,4 +80,55 @@ inline Record takeForSfAnim(Record& record, IslandPose& pose, int32_t task,
     return result;
 }
 
+// One launcher-owned preview, identified by SystemUI generation and gesture
+// sequence. Guarded by the handoff mutex. Committed still owes a Close when the
+// handoff is abandoned; a repeated or late start of a known sequence is ignored.
+struct Preview {
+    enum : uint32_t { Idle, Active, Committed };
+    uint32_t state;
+    int64_t generation;
+    int64_t sequence;
+
+    bool matches(int64_t gen, int64_t seq) const {
+        return generation == gen && sequence == seq;
+    }
+    bool precedes(int64_t gen, int64_t seq) const {
+        return gen > generation || (gen == generation && seq > sequence);
+    }
+};
+
+enum class PreviewCommand : uint32_t { None = 0, Open = 1, Close = 2 };
+
+inline PreviewCommand startPreview(Preview& preview, int64_t generation, int64_t sequence) {
+    if (generation <= 0 || sequence <= 0 || !preview.precedes(generation, sequence)) {
+        return PreviewCommand::None;
+    }
+    preview = {Preview::Active, generation, sequence};
+    return PreviewCommand::Open;
+}
+
+inline PreviewCommand cancelPreview(Preview& preview, int64_t generation, int64_t sequence) {
+    if (generation <= 0 || sequence <= 0) return PreviewCommand::None;
+    const bool newer = preview.precedes(generation, sequence);
+    if (!newer && !preview.matches(generation, sequence)) return PreviewCommand::None;
+    // A newer cancel whose start was lost only retires a still-visible predecessor.
+    const bool close = preview.state == Preview::Active ||
+            (!newer && preview.state == Preview::Committed);
+    preview = {Preview::Idle, generation, sequence};
+    return close ? PreviewCommand::Close : PreviewCommand::None;
+}
+
+inline bool commitPreview(Preview& preview, int64_t generation, int64_t sequence) {
+    if (!preview.matches(generation, sequence) || preview.state != Preview::Active) return false;
+    preview.state = Preview::Committed;
+    return true;
+}
+
+// The owning SystemUI generation is gone and can no longer cancel.
+inline PreviewCommand abandonPreview(Preview& preview) {
+    const bool close = preview.state == Preview::Active;
+    preview.state = Preview::Idle;
+    return close ? PreviewCommand::Close : PreviewCommand::None;
+}
+
 }  // namespace return_home

@@ -116,6 +116,10 @@ __attribute__((used, visibility("hidden")))
 volatile uint32_t g_dart_overview_exit_retiring = 0;
 __attribute__((used, visibility("hidden")))
 volatile uint32_t g_dart_editing_retiring = 0;
+__attribute__((used, visibility("hidden")))
+uint32_t g_home_surface_interactable_offset = 0;
+__attribute__((used, visibility("hidden")))
+uint32_t g_home_surface_type_from_offset = 0;
 __attribute__((used)) volatile uint32_t g_dart_remap_pending_mask = 0;
 __attribute__((used)) volatile uint32_t g_dart_remap_repair_in_flight = 0;
 __attribute__((used, visibility("hidden")))
@@ -149,6 +153,49 @@ __attribute__((visibility("hidden"))) uintptr_t g_contextual_home_action_resume 
 
 __attribute__((visibility("hidden"))) void MiuiHomeHyosIslandSpringHook();
 __attribute__((visibility("hidden"))) void MiuiHomeHyosIslandStartHook();
+
+// Optional Route A return-home preview hook driven by SystemUI preview
+// broadcasts and dispatched via Rust's scene_transition_signal_dispatcher.
+__attribute__((visibility("hidden"))) void MiuiHomeHyosReturnHomePreviewHook();
+__attribute__((visibility("hidden"))) void MiuiHomeHyosPopStaleAppRouteHook();
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_ready = 0;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_retiring = 1;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_active_count = 0;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_pending_cmd = 0;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_synthetic_wakeups = 0;
+__attribute__((used, visibility("hidden"))) volatile uint64_t g_return_home_preview_guard_until_cntvct = 0;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_launcher_owned_scrim_published = 0;
+return_home::Preview g_return_home_preview{};
+// Three missed SystemUI heartbeats.
+constexpr uint64_t kReturnHomePreviewGuardMs = 1200u;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_mgr_slot = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_detector_slot = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_getx_slot = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_getx_key_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_getx_arg_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_arg_desc_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_home_scene_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_app_scene_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_open_signal_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_close_signal_off = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_getx_find_fn = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_detect_fn = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_resume_addr = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_blur_app_params_fn = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_blur_set_to_fn = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_ctrl_slot = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_ctrl_key_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_blur_mode_recents_off = 0;
+__attribute__((used, visibility("hidden"))) uint32_t g_rhp_pop_stale_frame_size = 0;
+__attribute__((used, visibility("hidden"))) uintptr_t g_rhp_pop_stale_resume_addr = 0;
+using SceneSignalInterruptFn = int32_t (*)();
+SceneSignalInterruptFn g_scene_signal_interrupt_fn = nullptr;
+uint32_t g_return_home_preview_hook_state = 0;
+uint32_t g_return_home_preview_install_in_flight = 0;
+uint8_t* g_return_home_preview_base = nullptr;
+void* g_return_home_preview_original = nullptr;
+void* g_pop_stale_route_original = nullptr;
+miui_home_dart_profile::ReturnHomePreviewSite g_return_home_preview_site{};
 using miui_home_dart_profile::IslandSpringSite;
 // Immutable once installed. The first word is the continuation PC.
 __attribute__((visibility("hidden"))) IslandSpringSite g_island_site{};
@@ -158,7 +205,8 @@ static_assert(offsetof(IslandSpringSite, element_pool) == 8 &&
               offsetof(IslandSpringSite, manager_slot) == 16 &&
               offsetof(IslandSpringSite, start_offset) == 24 &&
               offsetof(IslandSpringSite, builder_return) == 32 &&
-              offsetof(IslandSpringSite, cache_slot) == 40);
+              offsetof(IslandSpringSite, cache_slot) == 40 &&
+              offsetof(IslandSpringSite, home_pool) == 48);
 
 }
 
@@ -560,6 +608,17 @@ void ResetDartStateOwnerForProcess(int32_t process_pid) {
     AtomicStore(&g_contextual_home_preference, uint32_t{0});
     AtomicStore(&g_contextual_home_action_active_count, uint32_t{0});
     AtomicStore(&g_contextual_home_install_in_flight, uint32_t{0});
+    AtomicStore(&g_return_home_preview_ready,
+            (g_scene_signal_interrupt_fn != nullptr &&
+             AtomicLoad(&g_return_home_preview_hook_state) == 3u) ? uint32_t{1} : uint32_t{0});
+    AtomicStore(&g_return_home_preview_retiring,
+            AtomicLoad(&g_return_home_preview_hook_state) == 3u ? uint32_t{0} : uint32_t{1});
+    AtomicStore(&g_return_home_preview_active_count, uint32_t{0});
+    AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
+    AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
+    AtomicStore(&g_return_home_launcher_owned_scrim_published, uint32_t{0});
+    g_return_home_preview = {};
     g_island_pose = {};
     g_return_home_handoff = {};
     const int32_t inherited_event_fd =
@@ -1047,6 +1106,7 @@ const miui_home_profiles::LauncherProfile* CurrentDartFeatureProfile() {
 
 bool HandleRuntimeStatusQuery(void* intent);
 bool HandleReturnHomeHandoff(void* intent);
+void DispatchReturnHomePreview(return_home::PreviewCommand command);
 void PublishDrawerStateForCurrentGeneration();
 void PublishOverviewStateForCurrentGeneration();
 void PublishHomeSurfaceStateForCurrentGeneration();
@@ -1232,11 +1292,15 @@ void ObserveArbiterStateIntent(void* intent) {
             AtomicLoad(&g_contextual_search_enabled) !=
                     (contextual_search_enabled ? uint32_t{1} : uint32_t{0}))
         g_contextual_motion_gate.invalidate();
+    auto preview_command = return_home::PreviewCommand::None;
     if (generation > current) {
         return_home::invalidate(g_return_home_handoff, g_island_pose);
+        preview_command = return_home::abandonPreview(g_return_home_preview);
+        AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
         AtomicStore(&g_systemui_arbiter_generation, generation);
     }
     pthread_mutex_unlock(&g_return_home_handoff_lock);
+    DispatchReturnHomePreview(preview_command);
     AtomicStore(&g_systemui_arbiter_ready, ready ? uint32_t{1} : uint32_t{0});
     __atomic_store_n(&g_contextual_search_enabled,
                      contextual_search_enabled ? uint32_t{1} : uint32_t{0},
@@ -1825,9 +1889,13 @@ bool PublishDartStateOwnerForCurrentGeneration(uint64_t owner_epoch) {
             generation <= 0) {
         return false;
     }
+    const uint32_t owned_scrim =
+            AtomicLoad(&g_return_home_preview_ready) != 0u ? 1u : 0u;
     if (AtomicLoad(&g_dart_state_owner_published_epoch) == owner_epoch &&
             AtomicLoad(&g_dart_state_owner_published_generation) ==
-                    generation) {
+                    generation &&
+            AtomicLoad(&g_return_home_launcher_owned_scrim_published) ==
+                    owned_scrim) {
         return true;
     }
     BundleDefaultFn bundle_default = ResolveLauncherSymbol<BundleDefaultFn>(
@@ -1837,6 +1905,8 @@ bool PublishDartStateOwnerForCurrentGeneration(uint64_t owner_epoch) {
             AddBundleI64(extras, kLauncherStateOwnerEpochExtra,
                          static_cast<int64_t>(owner_epoch)) &&
             AddBundleI64(extras, "input_arbiter_generation", generation) &&
+            AddBundleBool(extras, "return_home_launcher_owned_scrim",
+                          owned_scrim != 0u) &&
             SendNativeBroadcast(kAcceptedStateAction, extras);
     if (sent && AtomicLoad(&g_dart_state_owner_epoch) == owner_epoch &&
             AtomicLoad(&g_systemui_arbiter_generation) == generation) {
@@ -1844,6 +1914,8 @@ bool PublishDartStateOwnerForCurrentGeneration(uint64_t owner_epoch) {
                          __ATOMIC_RELEASE);
         __atomic_store_n(&g_dart_state_owner_published_generation, generation,
                          __ATOMIC_RELEASE);
+        __atomic_store_n(&g_return_home_launcher_owned_scrim_published,
+                         owned_scrim, __ATOMIC_RELEASE);
         return true;
     }
     if (!sent) {
@@ -1881,10 +1953,14 @@ void PublishPendingDartStates(uint64_t owner_epoch) {
     if (AtomicLoad(&g_dart_state_owner_epoch) != owner_epoch) return;
     const int64_t generation = AtomicLoad(&g_systemui_arbiter_generation);
     uint32_t retry = 0u;
+    const uint32_t owned_scrim_now =
+            AtomicLoad(&g_return_home_preview_ready) != 0u ? 1u : 0u;
     if ((pending & kDartOwnerPending) != 0u &&
             (AtomicLoad(&g_dart_state_owner_published_epoch) != owner_epoch ||
              AtomicLoad(&g_dart_state_owner_published_generation) !=
-                     generation)) {
+                     generation ||
+             AtomicLoad(&g_return_home_launcher_owned_scrim_published) !=
+                     owned_scrim_now)) {
         retry |= kDartOwnerPending;
     }
     const uint64_t drawer = AtomicLoad(&g_drawer_state_observation);
@@ -2198,6 +2274,27 @@ uint64_t IslandDeadline() {
     return ticks + frequency * return_home::kMaxAgeMs / 1000;
 }
 
+void ArmReturnHomePopStaleGuard(uint64_t duration_ms) {
+    uint64_t ticks, frequency;
+    asm volatile("mrs %0, cntfrq_el0\n\tisb\n\tmrs %1, cntvct_el0"
+                 : "=r"(frequency), "=r"(ticks));
+    const uint64_t deadline = ticks + frequency * duration_ms / 1000u;
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, deadline);
+}
+
+void DispatchReturnHomePreview(return_home::PreviewCommand command) {
+    if (command == return_home::PreviewCommand::None ||
+            AtomicLoad(&g_return_home_preview_ready) == 0u ||
+            g_scene_signal_interrupt_fn == nullptr) return;
+    __atomic_store_n(&g_return_home_preview_pending_cmd,
+                     static_cast<uint32_t>(command), __ATOMIC_RELEASE);
+    __atomic_fetch_add(&g_return_home_preview_synthetic_wakeups, 1u, __ATOMIC_ACQ_REL);
+    const int32_t rc = g_scene_signal_interrupt_fn();
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+            "dispatched RETURN_TO_HOME Dart preview command=%u rc=%d",
+            static_cast<uint32_t>(command), rc);
+}
+
 // Returns true only for an authenticated SystemUI handoff intent.
 bool HandleReturnHomeHandoff(void* intent) {
     IntentGetSenderPackageFn get_sender =
@@ -2209,6 +2306,48 @@ bool HandleReturnHomeHandoff(void* intent) {
         return false;
     }
     void* extras = get_extras(intent);
+    bool preview = false;
+    if (ReadNativeBool(extras, "return_home_preview", &preview) && preview) {
+        const BorrowedROptionRString sender = get_sender(intent);
+        int32_t sender_uid = -1;
+        int64_t generation = 0;
+        bool active = false;
+        if (sender.tag != 0u || sender.data == nullptr ||
+                sender.length != ConstStringLength(kSystemUiPackage) ||
+                memcmp(sender.data, kSystemUiPackage, sender.length) != 0 ||
+                !ReadNativeI32(extras, "sender_uid", &sender_uid) ||
+                !VerifySystemUiUid(sender_uid) ||
+                !ReadNativeI64(extras, "input_arbiter_generation", &generation) ||
+                generation <= 0 ||
+                generation != AtomicLoad(&g_systemui_arbiter_generation) ||
+                !ReadNativeBool(extras, "return_home_preview_active", &active)) {
+            Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME preview");
+            return true;
+        }
+        int64_t sequence = 0;
+        if (!ReadNativeI64(extras, "return_home_sequence", &sequence) || sequence <= 0) {
+            Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME preview without a session");
+            return true;
+        }
+        auto command = return_home::PreviewCommand::None;
+        pthread_mutex_lock(&g_return_home_handoff_lock);
+        if (generation == AtomicLoad(&g_systemui_arbiter_generation) &&
+                AtomicLoad(&g_return_home_preview_ready) != 0u) {
+            command = active
+                    ? return_home::startPreview(g_return_home_preview, generation, sequence)
+                    : return_home::cancelPreview(g_return_home_preview, generation, sequence);
+            if (active && g_return_home_preview.state == return_home::Preview::Active &&
+                    g_return_home_preview.matches(generation, sequence)) {
+                // Each heartbeat renews the route guard, so a lost owner lets it lapse.
+                ArmReturnHomePopStaleGuard(kReturnHomePreviewGuardMs);
+            } else if (command == return_home::PreviewCommand::Close) {
+                AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
+            }
+        }
+        pthread_mutex_unlock(&g_return_home_handoff_lock);
+        DispatchReturnHomePreview(command);
+        return true;
+    }
     bool handoff = false;
     int32_t layer = 0;
     if (!ReadNativeBool(extras, "return_home_handoff", &handoff) ||
@@ -2266,6 +2405,7 @@ bool HandleReturnHomeHandoff(void* intent) {
             pose.deadline = record.deadline;
             AtomicStore(&pose.phase, uint32_t{IslandPose::Bound});
             pose.unlock();
+            ArmReturnHomePopStaleGuard(600u);
             __android_log_print(ANDROID_LOG_INFO, kLogTag,
                     "bound RETURN_TO_HOME task=%d layer=%d sequence=%lld",
                     task_id, layer, static_cast<long long>(sequence));
@@ -2278,6 +2418,10 @@ bool HandleReturnHomeHandoff(void* intent) {
             {true, task_id, sequence, MonotonicMillis(), left / 100.0f, top / 100.0f,
              right / 100.0f, bottom / 100.0f, generation, 0, IslandDeadline()},
             AtomicLoad(&g_systemui_arbiter_generation));
+    if (accepted) {
+        return_home::commitPreview(g_return_home_preview, generation, sequence);
+        ArmReturnHomePopStaleGuard(600u);
+    }
     pthread_mutex_unlock(&g_return_home_handoff_lock);
     if (!accepted) return true;
     __android_log_print(ANDROID_LOG_INFO, kLogTag,
@@ -3578,10 +3722,130 @@ void TryInstallIslandSpring(void* handle, const miui_home_profiles::LauncherProf
             installed ? "installed Dart island spring hook" : "Dart island spring hook failed");
 }
 
+void UpdateReturnHomePreviewReady() {
+    const bool ready = g_scene_signal_interrupt_fn != nullptr &&
+            AtomicLoad(&g_return_home_preview_hook_state) == 3u;
+    const uint32_t next = ready ? 1u : 0u;
+    const uint32_t prev = __atomic_exchange_n(
+            &g_return_home_preview_ready, next, __ATOMIC_ACQ_REL);
+    if (next == 1u && prev == 0u) {
+        __atomic_fetch_or(&g_dart_state_publish_pending, kDartOwnerPending,
+                          __ATOMIC_ACQ_REL);
+        const uint64_t owner_epoch = AtomicLoad(&g_dart_state_owner_epoch);
+        if (owner_epoch != 0u) {
+            PublishDartStateOwnerForCurrentGeneration(owner_epoch);
+        }
+        Log(ANDROID_LOG_INFO, "return-home Dart preview ready; advertising owned scrim");
+    }
+}
+
+void TryInstallReturnHomePreview(
+        void* handle, const miui_home_profiles::LauncherProfile* profile) {
+    if (handle == nullptr || profile == nullptr) return;
+    if (g_scene_signal_interrupt_fn == nullptr) return;
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(
+                &g_return_home_preview_install_in_flight, &expected,
+                uint32_t{1}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    auto finish = []() {
+        AtomicStore(&g_return_home_preview_install_in_flight, uint32_t{0});
+    };
+    uint8_t* base = nullptr;
+    if (!ResolveDartProfileBase(handle, profile, &base)) {
+        finish();
+        return;
+    }
+    if (g_return_home_preview_base != nullptr &&
+            g_return_home_preview_base != base) {
+        AtomicStore(&g_return_home_preview_ready, uint32_t{0});
+        finish();
+        return;
+    }
+    if (AtomicLoad(&g_return_home_preview_hook_state) == 3u) {
+        UpdateReturnHomePreviewReady();
+        finish();
+        return;
+    }
+    if (AtomicLoad(&g_return_home_preview_hook_state) == 5u) {
+        finish();
+        return;
+    }
+    miui_home_dart_profile::ReturnHomePreviewSite site{};
+    if (!miui_home_dart_profile::ResolveReturnHomePreviewSite(base, &site)) {
+        AtomicStore(&g_return_home_preview_hook_state, uint32_t{5});
+        Log(ANDROID_LOG_WARN, "return-home Dart preview layout unresolved");
+        finish();
+        return;
+    }
+    g_return_home_preview_base = base;
+    g_return_home_preview_site = site;
+    g_rhp_mgr_slot = site.manager_slot_offset;
+    g_rhp_detector_slot = site.detector_slot_offset;
+    g_rhp_getx_slot = site.getx_slot_offset;
+    g_rhp_getx_key_off = site.detector_getx_key_pool_offset;
+    g_rhp_getx_arg_off = site.getx_arg_desc_pool_offset;
+    g_rhp_arg_desc_off = site.arg_desc_pool_offset;
+    g_rhp_home_scene_off = site.home_scene_pool_offset;
+    g_rhp_app_scene_off = site.app_scene_pool_offset;
+    g_rhp_open_signal_off = site.open_signal_pool_offset;
+    g_rhp_close_signal_off = site.close_signal_pool_offset;
+    g_rhp_getx_find_fn = reinterpret_cast<uintptr_t>(base) + site.getx_find_fn_offset;
+    g_rhp_detect_fn = reinterpret_cast<uintptr_t>(base) + site.detect_fn_offset;
+    g_rhp_resume_addr = reinterpret_cast<uintptr_t>(base) + site.interrupt_wrapper_offset + 16u;
+    g_rhp_blur_app_params_fn = site.blur_app_params_fn_offset == 0u
+            ? 0u : reinterpret_cast<uintptr_t>(base) + site.blur_app_params_fn_offset;
+    g_rhp_blur_set_to_fn = site.blur_set_to_fn_offset == 0u
+            ? 0u : reinterpret_cast<uintptr_t>(base) + site.blur_set_to_fn_offset;
+    g_rhp_blur_ctrl_slot = site.blur_ctrl_slot_offset;
+    g_rhp_blur_ctrl_key_off = site.blur_ctrl_key_pool_offset;
+    g_rhp_blur_mode_recents_off = site.blur_mode_recents_pool_offset;
+    g_rhp_pop_stale_frame_size = site.pop_stale_route_frame_size;
+    g_rhp_pop_stale_resume_addr = site.pop_stale_route_offset == 0u
+            ? 0u : reinterpret_cast<uintptr_t>(base) + site.pop_stale_route_offset + 16u;
+    AtomicStore(&g_return_home_preview_pending_cmd, uint32_t{0});
+    AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
+    AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
+    if (InstallInlineHook(
+                base + site.interrupt_wrapper_offset,
+                reinterpret_cast<void*>(MiuiHomeHyosReturnHomePreviewHook),
+                &g_return_home_preview_original) != kHookSuccess ||
+            g_return_home_preview_original == nullptr) {
+        AtomicStore(&g_return_home_preview_hook_state, uint32_t{5});
+        Log(ANDROID_LOG_WARN, "return-home Dart preview hook install failed");
+        finish();
+        return;
+    }
+    uintptr_t installed_pop_stale = 0u;
+    if (site.pop_stale_route_offset != 0u &&
+            InstallInlineHook(
+                base + site.pop_stale_route_offset,
+                reinterpret_cast<void*>(MiuiHomeHyosPopStaleAppRouteHook),
+                &g_pop_stale_route_original) == kHookSuccess &&
+            g_pop_stale_route_original != nullptr) {
+        installed_pop_stale = site.pop_stale_route_offset;
+    } else if (site.pop_stale_route_offset != 0u) {
+        Log(ANDROID_LOG_WARN, "return-home popStaleAppRoute hook install failed");
+    }
+    AtomicStore(&g_return_home_preview_hook_state, uint32_t{3});
+    AtomicStore(&g_return_home_preview_retiring, uint32_t{0});
+    __android_log_print(ANDROID_LOG_INFO, kLogTag,
+            "installed return-home Dart preview hook wrapper=0x%" PRIxPTR
+            " detect=0x%" PRIxPTR " open=0x%x close=0x%x blurSetTo=0x%" PRIxPTR
+            " popStale=0x%" PRIxPTR,
+            site.interrupt_wrapper_offset, site.detect_fn_offset,
+            site.open_signal_pool_offset, site.close_signal_pool_offset,
+            site.blur_set_to_fn_offset, installed_pop_stale);
+    UpdateReturnHomePreviewReady();
+    finish();
+}
+
 bool TryInstallDartContextualHomeAction(
         void* dart_handle, const miui_home_profiles::LauncherProfile* profile) {
     if (dart_handle == nullptr || profile == nullptr) return false;
     TryInstallIslandSpring(dart_handle, profile);
+    TryInstallReturnHomePreview(dart_handle, profile);
     uint32_t expected = 0u;
     if (!__atomic_compare_exchange_n(&g_contextual_home_install_in_flight, &expected,
             uint32_t{1}, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
@@ -3862,9 +4126,16 @@ bool TryInstallDartEditingStateHook(
     bool valid = ResolveDartProfileBase(dart_handle, profile, &dart_base) &&
             profile->dart_home_surface_notify_offset != 0u &&
             profile->dart_home_surface_notify_code != nullptr &&
-            profile->dart_home_surface_notify_code_size == 113u * 4u &&
-            sites[0] == profile->dart_home_surface_notify_offset + 53u * 4u &&
-            sites[1] == profile->dart_home_surface_notify_offset + 109u * 4u &&
+            ((profile->dart_home_surface_notify_code_size == 113u * 4u &&
+              sites[0] == profile->dart_home_surface_notify_offset + 53u * 4u &&
+              sites[1] == profile->dart_home_surface_notify_offset + 109u * 4u &&
+              profile->dart_home_surface_interactable_offset == 27u &&
+              profile->dart_home_surface_type_from_offset == 31u) ||
+             (profile->dart_home_surface_notify_code_size == 111u * 4u &&
+              sites[0] == profile->dart_home_surface_notify_offset + 45u * 4u &&
+              sites[1] == profile->dart_home_surface_notify_offset + 107u * 4u &&
+              profile->dart_home_surface_interactable_offset == 19u &&
+              profile->dart_home_surface_type_from_offset == 23u)) &&
             MatchesCode(dart_base, profile->dart_home_surface_notify_offset,
                         profile->dart_home_surface_notify_code,
                         profile->dart_home_surface_notify_code_size) &&
@@ -3912,6 +4183,8 @@ bool TryInstallDartEditingStateHook(
     }
     AtomicStore(&g_dart_app_handle, dart_handle);
     AtomicStore(&g_dart_app_base, dart_base);
+    g_home_surface_interactable_offset = profile->dart_home_surface_interactable_offset;
+    g_home_surface_type_from_offset = profile->dart_home_surface_type_from_offset;
     AtomicStore(&g_editing_state_hook_state, uint32_t{3});
     AtomicStore(&g_dart_editing_retiring, uint32_t{0});
     AtomicStore(&g_dart_editing_install_in_flight, uint32_t{0});
@@ -4601,6 +4874,19 @@ bool InstallClaimedBusinessHooksForProfile(void* app_entry_point, bool repair) {
     if (!InstallSfAnimStartHook(base)) {
         // Optional return-home continuity; Xiaomi's flight stays unchanged.
         Log(ANDROID_LOG_WARN, "continuing without SfAnim start rewrite");
+    }
+    miui_home_runtime_profile::SceneSignalEmitLayout scene_signal{};
+    if (miui_home_runtime_profile::ResolveSceneSignalEmit(base, &scene_signal)) {
+        g_scene_signal_interrupt_fn = reinterpret_cast<SceneSignalInterruptFn>(
+                base + scene_signal.interrupt_offset);
+        __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                "resolved scene signal interrupt=0x%" PRIxPTR " emit=0x%" PRIxPTR
+                " size=%u",
+                scene_signal.interrupt_offset, scene_signal.emit_offset,
+                scene_signal.signal_size);
+        UpdateReturnHomePreviewReady();
+    } else {
+        Log(ANDROID_LOG_WARN, "scene signal interrupt unresolved; owned scrim disabled");
     }
     const auto* dart_profile = CurrentDartFeatureProfile();
     if (!InstallDrawerStateHook(

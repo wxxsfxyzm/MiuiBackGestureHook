@@ -49,5 +49,27 @@ int main() {
     assert(accept(record, pose, {true, 7, 1, 200, 1, 2, 3, 4, 43, 0, 2000}, 43));
     assert(!takeForSfAnim(record, pose, 7, 43, 1701).valid);
     assert(!record.valid);
+
+    Preview p{};
+    using C = PreviewCommand;
+    assert(startPreview(p, 42, 5) == C::Open);
+    assert(startPreview(p, 42, 5) == C::None);   // heartbeat
+    assert(cancelPreview(p, 42, 4) == C::None && p.state == Preview::Active);
+    assert(cancelPreview(p, 42, 5) == C::Close);
+    assert(cancelPreview(p, 42, 5) == C::None);
+    assert(startPreview(p, 42, 5) == C::None);   // late heartbeat after cancel
+    // Timeout after an accepted handoff still restores the launcher.
+    assert(startPreview(p, 42, 6) == C::Open && commitPreview(p, 42, 6));
+    assert(startPreview(p, 42, 6) == C::None);   // late heartbeat after commit
+    assert(cancelPreview(p, 42, 6) == C::Close);
+    // A completed handoff sends no cancel; the next gesture starts at once.
+    assert(startPreview(p, 42, 7) == C::Open && commitPreview(p, 42, 7));
+    assert(startPreview(p, 42, 8) == C::Open);
+    assert(!commitPreview(p, 42, 7) && p.state == Preview::Active);
+    // SystemUI restart: close the orphan once, then accept the new generation.
+    assert(abandonPreview(p) == C::Close && abandonPreview(p) == C::None);
+    assert(startPreview(p, 43, 1) == C::Open && commitPreview(p, 43, 1));
+    assert(abandonPreview(p) == C::None);
+    assert(startPreview(p, 42, 99) == C::None && startPreview(p, 43, 0) == C::None);
     std::puts("return_home_handoff_test passed");
 }

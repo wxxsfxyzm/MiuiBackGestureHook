@@ -46,7 +46,9 @@ def exercise(code, entries, case):
     for reg, value in [(1, array), (22, null), (26, thread), (27, pp), (28, 0)]:
         u.reg_write(getattr(arm, f"UC_ARM64_REG_X{reg}"), value)
     u.reg_write(arm.UC_ARM64_REG_SP, 0x120000)
-    put(SITE, "6Q", SPRING_EXIT, 0x2A628, 0x2E00, START_EXIT, CALLER, 0x4568)
+    home = case.startswith("home")
+    put(SITE, "7Q", SPRING_EXIT, 0x2A630 if home else 0x2A628, 0x2E00, START_EXIT,
+        CALLER, 0x4568, 0x2A628 if home else 0x2A630)
     put(EPOCH, "Q", 99)
     put(POSE, "IIQii4dQQ", 0, 1, 99, 10, 22, .45, .60, .80, .80, 0, 2**64 - 1)
     put(parent - 8, "Q", 0x171001)
@@ -56,6 +58,7 @@ def exercise(code, entries, case):
     put(fp - 0x38, "QQ", 0x171001, 0x173001)
     put(0x171014, "II", 0x172001, null + 32)
     put(pp + 0x2A628, "Q", 0x172001)
+    put(pp + 0x2A630, "Q", 0x172101)
     put(0x173020, "I", null)
 
     # Isolate statics, controller and one app holder.
@@ -63,7 +66,8 @@ def exercise(code, entries, case):
     put(0x184568, "Q", cache)
     put(0x182E00, "Q", 0x181001)
     put(0x181024, "I", 0x182001)
-    put(0x182024, "I", null + 32)
+    # isElement pairs with the animation type: true for ELEMENT, false for HOME.
+    put(0x182024, "I", null + (48 if case in ("home", "element_mismatch") else 32))
     put(0x182008, "I", 0x182101)
     put(0x182110, "I", 0x183001)
     put(0x183000, "I", 92 << 12)
@@ -96,6 +100,10 @@ def exercise(code, entries, case):
             assert u.reg_read(arm.UC_ARM64_REG_Q0 + i) == 2**80 + i
 
     invoke("Start", parent, START_EXIT)
+    if case.endswith("mismatch"):
+        assert get(POSE + 56, "Q") == (0,)  # never staged
+        assert get(POSE, "Q") == (1 << 32,)  # unlocked and still Bound
+        return
     assert get(POSE + 56, "Q") == (parent,)
     assert get(cache + 7, "dddd") == (400, 850, 0, 0)
     if case in ("interrupted", "warm", "busy_restart"):
@@ -130,7 +138,7 @@ def exercise(code, entries, case):
         put(cache + 7, "d", 399)
     before = u.mem_read(0x170000, 0x30000)
     invoke("Spring", fp, SPRING_EXIT)
-    if case != "ok":
+    if case not in ("ok", "home"):
         assert u.mem_read(0x170000, 0x30000) == before, case
         return
     assert get(cache + 7, "dddd") == (320, 680, 170, 20)
@@ -144,6 +152,7 @@ if __name__ == "__main__":
     binary, symbols = assemble()
     for scenario in ("ok", "interrupted", "warm", "busy_restart", "revoked",
                      "expired", "owner", "task", "layer", "busy", "caller",
-                     "array", "box", "geometry", "cache"):
+                     "array", "box", "geometry", "cache", "home",
+                     "home_mismatch", "element_mismatch"):
         exercise(binary, symbols, scenario)
         print(scenario, "passed")

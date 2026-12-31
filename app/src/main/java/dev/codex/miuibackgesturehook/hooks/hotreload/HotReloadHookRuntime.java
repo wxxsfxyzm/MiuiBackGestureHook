@@ -148,6 +148,7 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
         boolean savedMiuiHomeOpenBreakCommandPending =
                 miuiHomeOpenBreakCommandPending;
         cancelOneUiCrossTaskForHotReload();
+        retireReturnHomePreviewForHotReload();
         detachRecentsBarFollow();
         miuiHomeLocalHandoffToken.set(null);
         invalidateMiuiHomeLauncherOpenSnapshot(null, "hotReload");
@@ -323,6 +324,9 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 if (freeformRoleNormalizer) {
                     initializeFreeformPrepareRoleReflection(oldExecutableClassLoader);
                 }
+                if (SERVER_CLEAR_STALE_ELEMENT_TRANSITION.equals(oldHookId)) {
+                    initializeClearStaleElementTransitionReflection(oldExecutableClassLoader);
+                }
                 XposedInterface.Hooker replacement = createHotReloadHooker(oldHandle.getId());
                 if (replacement != null) {
                     XposedInterface.HookHandle replacementHandle =
@@ -422,6 +426,9 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 }
                 if (!oldHookIds.contains("server_back_navigation_done_cleanup")) {
                     hookBackNavigationDoneCleanup(serverClassLoader);
+                }
+                if (!oldHookIds.contains(SERVER_CLEAR_STALE_ELEMENT_TRANSITION)) {
+                    hookClearStaleElementTransition(serverClassLoader);
                 }
                 if (!oldHookIds.contains("server_return_home_touch_occlusion")) {
                     hookReturnHomeTouchOcclusion(serverClassLoader);
@@ -633,6 +640,7 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                     !oldHookIds.contains("systemui_return_home_finish_transfer"),
                     !oldHookIds.contains("systemui_return_home_close_leash"),
                     !oldHookIds.contains("systemui_return_home_will_finish"));
+            hookReturnHomeKeepAlpha(oldHookIds.contains("systemui_return_home_keep_alpha"));
             hookReturnHomePreviewAnimation(hotReloadClassLoader,
                     !oldHookIds.contains("systemui_return_home_preview_start"),
                     !oldHookIds.contains("systemui_return_home_preview_progress"),
@@ -1057,6 +1065,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::interceptScheduleAnimationPrepareTransition;
             case "server_back_navigation_done_cleanup":
                 return this::cleanupSkippedRemoteAnimationOnNavigationDone;
+            case SERVER_CLEAR_STALE_ELEMENT_TRANSITION:
+                return this::clearStaleElementTransition;
             case "server_return_home_touch_occlusion":
                 return this::allowCommittedReturnHomeTouchThrough;
             case SERVER_SIDE_TRIGGER_EXCLUSION:
@@ -1139,6 +1149,8 @@ public abstract class HotReloadHookRuntime extends SystemServerHookRuntime {
                 return this::transferReturnHomePreviewFinish;
             case "systemui_return_home_close_leash":
                 return this::placeReturnHomeCloseLeash;
+            case "systemui_return_home_keep_alpha":
+                return this::keepReturnHomeHomeAlpha;
             case "systemui_return_home_will_finish":
                 return this::onReturnHomeWillFinishToHome;
             case "systemui_return_home_preview_start":

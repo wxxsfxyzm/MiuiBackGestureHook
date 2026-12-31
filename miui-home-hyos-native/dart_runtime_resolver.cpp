@@ -706,20 +706,39 @@ bool MatchEditingQuery(const ElfView& view, uintptr_t offset) {
     return modern;
 }
 
+struct HomeSurfaceLayout {
+    uintptr_t notify_offset;
+    uintptr_t refresh_offset;
+    uintptr_t inactive_epilogue;
+    uintptr_t published_epilogue;
+    uint32_t code_size;
+    uint32_t interactable_offset;
+    uint32_t type_from_offset;
+};
+
 bool MatchNotifyBackStatus(const ElfView& view, uintptr_t offset,
-                           uintptr_t* refresh_offset) {
+                           HomeSurfaceLayout* layout) {
     uint32_t code[63]{};
     uintptr_t target = 0u;
-    if (refresh_offset == nullptr ||
+    if (layout == nullptr ||
             !ReadInstructions(view, offset, code, 63u) ||
             code[0] != 0xa9bf79fdu || code[1] != 0xaa0f03fdu ||
-            code[2] != 0xd100a1efu || code[3] != 0xf81f83a1u ||
-            code[4] != 0xd28000a1u || !IsBl(code[5]) ||
-            code[53] != 0xaa1603e0u || code[54] != 0xaa1d03efu ||
-            code[55] != 0xa8c179fdu || code[56] != 0xd65f03c0u ||
-            code[60] != 0xf85f83a1u ||
-            !DecodeBlTarget(offset + 61u * 4u, code[61], &target) ||
-            code[62] != 0xaa0003e1u ||
+            code[2] != 0xd100a1efu || code[3] != 0xf81f83a1u) {
+        return false;
+    }
+    const bool legacy = code[4] == 0xd28000a1u && IsBl(code[5]) &&
+            code[53] == 0xaa1603e0u && code[54] == 0xaa1d03efu &&
+            code[55] == 0xa8c179fdu && code[56] == 0xd65f03c0u &&
+            code[60] == 0xf85f83a1u &&
+            DecodeBlTarget(offset + 61u * 4u, code[61], &target) &&
+            code[62] == 0xaa0003e1u;
+    const bool compact = !legacy && code[4] == 0xd2800061u && IsBl(code[5]) &&
+            code[45] == 0xaa1603e0u && code[46] == 0xaa1d03efu &&
+            code[47] == 0xa8c179fdu && code[48] == 0xd65f03c0u &&
+            code[50] == 0xf85f83a1u &&
+            DecodeBlTarget(offset + 51u * 4u, code[51], &target) &&
+            code[52] == 0xaa0003e1u;
+    if ((!legacy && !compact) ||
             !Contains(view, target, 2u * sizeof(uint32_t), PF_R | PF_X)) {
         return false;
     }
@@ -729,12 +748,18 @@ bool MatchNotifyBackStatus(const ElfView& view, uintptr_t offset,
             refresh_prefix[1] != 0xaa0f03fdu) {
         return false;
     }
-    *refresh_offset = target;
+    *layout = {};
+    layout->notify_offset = offset;
+    layout->refresh_offset = target;
+    layout->inactive_epilogue = offset + (legacy ? 53u : 45u) * 4u;
+    layout->published_epilogue = offset + (legacy ? 109u : 107u) * 4u;
+    layout->code_size = (legacy ? 113u : 111u) * 4u;
+    layout->interactable_offset = legacy ? 27u : 19u;
+    layout->type_from_offset = legacy ? 31u : 23u;
     return true;
 }
 
-bool MatchHomeSurfacePublication(const ElfView& view, uintptr_t notify,
-                                 uintptr_t* published_epilogue) {
+bool MatchHomeSurfacePublication(const ElfView& view, HomeSurfaceLayout* layout) {
     // This native String equality fast path independently proves the layout
     // read by the observer: tagged OneByteString CID 94, Smi length at +7,
     // bytes at +15. A changed Dart ABI must not leave a guessed heap reader.
@@ -744,39 +769,68 @@ bool MatchHomeSurfacePublication(const ElfView& view, uintptr_t notify,
             0x54000281u, 0xf8407002u, 0xf8407030u, 0xeb10005fu,
             0x54000181u, 0x9341fc42u, 0x91001c42u, 0x9343fc42u,
             0x91003c00u, 0x91003c21u};
+    if (layout == nullptr) return false;
+    const uintptr_t notify = layout->notify_offset;
+    const bool legacy = layout->interactable_offset == 27u;
     uint32_t code[113]{};
     uintptr_t first_equals = 0u;
     uintptr_t second_equals = 0u;
     uintptr_t type_from = 0u;
     uintptr_t publish = 0u;
-    if (published_epilogue == nullptr ||
-            !ReadInstructions(view, notify, code, 113u)) return false;
-    if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
-            code[8] != 0xb800f001u ||
-            code[49] != 0xf85f03a2u || code[50] != 0xb8413040u ||
-            code[51] != 0x8b1c8000u || code[52] != 0x362000a0u ||
-            !IsDartReturnEpilogue(view, notify + 53u * 4u, kDartReturnX22) ||
-            code[62] != 0xaa0003e1u || code[63] != 0xf85f03a0u ||
-            code[64] != 0xb801b001u || code[65] != 0xaa0103e2u ||
-            code[66] != 0xf85f83a1u ||
-            !DecodeBlTarget(notify + 67u * 4u, code[67], &type_from) ||
-            code[68] != 0xaa0003e1u || code[69] != 0xf85f03a2u ||
-            code[70] != 0xb801f040u ||
-            !DecodeBlTarget(notify + 80u * 4u, code[80], &first_equals) ||
-            !DecodeBlTarget(notify + 88u * 4u, code[88], &second_equals) ||
-            first_equals != second_equals ||
-            !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
-            memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
-            code[103] != 0xf85f03a0u || code[104] != 0xb841b001u ||
-            code[105] != 0x8b1c8021u || code[106] != 0xb841f002u ||
-            code[107] != 0x8b1c8042u ||
-            !DecodeBlTarget(notify + 108u * 4u, code[108], &publish) ||
-            !Contains(view, type_from, 4u, PF_R | PF_X) ||
-            !Contains(view, publish, 4u, PF_R | PF_X) ||
-            !IsDartReturnEpilogue(view, notify + 109u * 4u, kDartReturnX22)) {
-        return false;
+    if (!ReadInstructions(view, notify, code, layout->code_size / 4u)) return false;
+    if (legacy) {
+        if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
+                code[8] != 0xb800f001u ||
+                code[49] != 0xf85f03a2u || code[50] != 0xb8413040u ||
+                code[51] != 0x8b1c8000u || code[52] != 0x362000a0u ||
+                !IsDartReturnEpilogue(view, notify + 53u * 4u, kDartReturnX22) ||
+                code[62] != 0xaa0003e1u || code[63] != 0xf85f03a0u ||
+                code[64] != 0xb801b001u || code[65] != 0xaa0103e2u ||
+                code[66] != 0xf85f83a1u ||
+                !DecodeBlTarget(notify + 67u * 4u, code[67], &type_from) ||
+                code[68] != 0xaa0003e1u || code[69] != 0xf85f03a2u ||
+                code[70] != 0xb801f040u ||
+                !DecodeBlTarget(notify + 80u * 4u, code[80], &first_equals) ||
+                !DecodeBlTarget(notify + 88u * 4u, code[88], &second_equals) ||
+                first_equals != second_equals ||
+                !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
+                memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
+                code[103] != 0xf85f03a0u || code[104] != 0xb841b001u ||
+                code[105] != 0x8b1c8021u || code[106] != 0xb841f002u ||
+                code[107] != 0x8b1c8042u ||
+                !DecodeBlTarget(notify + 108u * 4u, code[108], &publish) ||
+                !Contains(view, type_from, 4u, PF_R | PF_X) ||
+                !Contains(view, publish, 4u, PF_R | PF_X) ||
+                !IsDartReturnEpilogue(view, notify + 109u * 4u, kDartReturnX22)) {
+            return false;
+        }
+    } else {
+        if (code[3] != 0xf81f83a1u || code[7] != 0xf81f03a0u ||
+                code[8] != 0xb800f001u ||
+                code[26] != 0xb8427001u || code[27] != 0x8b1c8021u ||
+                code[28] != 0x362002a1u ||
+                !IsDartReturnEpilogue(view, notify + 45u * 4u, kDartReturnX22) ||
+                code[52] != 0xaa0003e1u || code[53] != 0xf85f03a0u ||
+                code[54] != 0xb8013001u || code[55] != 0xaa0103e2u ||
+                code[56] != 0xf85f83a1u ||
+                !DecodeBlTarget(notify + 57u * 4u, code[57], &type_from) ||
+                code[58] != 0xaa0003e1u || code[59] != 0xf85f03a2u ||
+                code[60] != 0xb8017040u ||
+                !DecodeBlTarget(notify + 70u * 4u, code[70], &first_equals) ||
+                !DecodeBlTarget(notify + 78u * 4u, code[78], &second_equals) ||
+                first_equals != second_equals ||
+                !Contains(view, first_equals, sizeof(string_layout), PF_R | PF_X) ||
+                memcmp(view.base + first_equals, string_layout, sizeof(string_layout)) != 0 ||
+                code[101] != 0xf85f03a0u || code[102] != 0xb8413001u ||
+                code[103] != 0x8b1c8021u || code[104] != 0xb8417002u ||
+                code[105] != 0x8b1c8042u ||
+                !DecodeBlTarget(notify + 106u * 4u, code[106], &publish) ||
+                !Contains(view, type_from, 4u, PF_R | PF_X) ||
+                !Contains(view, publish, 4u, PF_R | PF_X) ||
+                !IsDartReturnEpilogue(view, notify + 107u * 4u, kDartReturnX22)) {
+            return false;
+        }
     }
-    *published_epilogue = notify + 109u * 4u;
     return true;
 }
 
@@ -925,15 +979,21 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
     uint32_t c[482]{};
     if (!ReadInstructions(view, entry, c, 482) ||
             c[0] != kDartFramePrologue || c[1] != 0xaa0f03fdu ||
-            c[2] != 0xd103e1efu || c[4] != 0xf81e83a3u || c[8] != 0xf81f03a2u ||
+            (c[2] != 0xd103e1efu && c[2] != 0xd10401efu) ||
+            c[4] != 0xf81e83a3u || c[8] != 0xf81f03a2u ||
             c[9] != 0xf81e03a5u || c[11] != 0xf81d03a7u ||
             c[16] != 0xf81c83a3u || c[18] != 0xf85f03a1u || c[19] != 0xb8013061u)
         return false;
     // x3 = start, x5 = end. Width and height are R-L and B-T.
-    constexpr uint32_t dimensions[] = {
+    constexpr uint32_t dimensions_a[] = {
             0xfc4170a6, 0xfc4070a7, 0x1e6738c8, 0xfc1503a8,
             0xfc41f0a6, 0xfc40f0a7, 0x1e6738c9, 0xfc1583a9};
-    if (c[37] != 0xf85e83a5u || memcmp(c + 39, dimensions, sizeof(dimensions)) ||
+    constexpr uint32_t dimensions_b[] = {
+            0xfc4170a6, 0xfc4070a7, 0x1e6738c8, 0xfc1483a8,
+            0xfc41f0a6, 0xfc40f0a7, 0x1e6738c9, 0xfc1503a9};
+    const bool dims_b = memcmp(c + 39, dimensions_b, sizeof(dimensions_b)) == 0;
+    if (c[37] != 0xf85e83a5u ||
+            (!dims_b && memcmp(c + 39, dimensions_a, sizeof(dimensions_a)) != 0) ||
             c[89] != 0xd2800502u || !IsBl(c[90]) || c[91] != 0xf81d83a0u)
         return false;
     uintptr_t center = 0, pair = 0;
@@ -955,17 +1015,20 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
                     !DecodeBlTarget(entry + (i + 8) * 4, k[8], &b) ||
                     a != b || (center && a != center) ||
                     k[5] != (channel ? 0xfc40f000u : 0xfc407000u) ||
-                    k[7] != 0xfc1183a0u || k[9] != k[5] || k[10] != 0xfc5183a1u ||
+                    k[7] != (dims_b ? 0xfc1103a0u : 0xfc1183a0u) || k[9] != k[5] ||
+                    k[10] != (dims_b ? 0xfc5103a1u : 0xfc5183a1u) ||
                     k[11] != 0xa9460343u || k[15] != 0xf9003343u ||
                     k[17] != 0xd29c2b80u || k[18] != 0xf2a00060u ||
                     k[19] != 0xf81ff060u || k[20] != 0xfc007061u ||
                     k[21] != 0xa9460342u || k[30] != 0xfc007040u) return false;
             center = a;
-        } else if (k[3] != (channel == 2 ? 0xfc5503a0u : 0xfc5583a0u) ||
+        } else if (k[3] != (dims_b ? (channel == 2 ? 0xfc5483a0u : 0xfc5503a0u)
+                                      : (channel == 2 ? 0xfc5503a0u : 0xfc5583a0u)) ||
                 k[4] != 0xa9460b40u || k[8] != 0xf9003340u ||
                 k[10] != 0xd29c2b82u || k[11] != 0xf2a00062u ||
                 k[12] != 0xf81ff002u || k[13] != 0xfc007000u ||
-                k[14] != (channel == 2 ? 0xfc5683a1u : 0xfc5703a1u) ||
+                k[14] != (dims_b ? (channel == 2 ? 0xfc5603a1u : 0xfc5683a1u)
+                                 : (channel == 2 ? 0xfc5683a1u : 0xfc5703a1u)) ||
                 k[16] != 0xa9460b44u || k[25] != 0xfc007081u ||
                 k[26] != 0xaa0403e2u || k[27] != 0xaa0003e3u) return false;
         const unsigned call = i + (xy ? 33 : 31);
@@ -988,17 +1051,37 @@ bool MatchSpringBuilder(const ElfView& view, uintptr_t entry, uintptr_t* site) {
     // The caller forwards ignoreStart to a fresh context. In the per-key
     // loop true skips the setter, false selects the record's start (+19)
     // unless Xiaomi's translucent-widget collapse selects the end (+15).
+    // Older snapshots placed this loop at entry+0x166c; newer builds shift
+    // its offset and negative x29 spill slots while preserving the structure.
+    auto is_ldur_x_fp = [](uint32_t insn, uint32_t rt) {
+        return (insn & 0xffe00fffu) == (0xf84003a0u | rt) &&
+                ((insn >> 12u) & 0x100u) != 0u;
+    };
     uint32_t loop[22]{};
-    constexpr uint32_t selection[] = {
-            0xb8417001, 0x8b1c8021, 0x36200061, 0xf85e83a5, 0x14000003,
-            0xf85e83a5, 0x372001c5, 0x372000c5, 0xf85b03a6, 0xb840f0c1,
-            0x8b1c8021, 0xaa0103e3, 0x14000005, 0xf85b03a6, 0xb84130c1,
-            0x8b1c8021, 0xaa0103e3, 0xf85d03a1, 0xf85a83a2};
+    constexpr uint32_t selection_head[] = {0xb8417001, 0x8b1c8021, 0x36200061};
+    constexpr uint32_t selection_mid[] = {0x372001c5, 0x372000c5};
+    constexpr uint32_t selection_a[] = {0xb840f0c1, 0x8b1c8021, 0xaa0103e3, 0x14000005};
+    constexpr uint32_t selection_b[] = {0xb84130c1, 0x8b1c8021, 0xaa0103e3, 0xf85d03a1};
+    uint32_t loop_hits = 0u;
     if (c[12] != 0xd2800121u || !IsBl(c[13]) || c[14] != 0xaa0003e3u ||
-            c[20] != 0xf9400ba1u || c[21] != 0xb8017061u ||
-            !ReadInstructions(view, entry + 0x166c, loop, 22) ||
-            loop[0] != 0xf85c83a0u || memcmp(loop + 2, selection, sizeof(selection)) ||
-            !IsBl(loop[21])) return false;
+            c[20] != 0xf9400ba1u || c[21] != 0xb8017061u) return false;
+    for (uintptr_t off = 0x1400u; off <= 0x1c00u; off += 4u) {
+        if (!ReadInstructions(view, entry + off, loop, 22u)) break;
+        if (loop[0] == 0xf85c83a0u &&
+                memcmp(loop + 2, selection_head, sizeof(selection_head)) == 0 &&
+                is_ldur_x_fp(loop[5], 5u) && loop[6] == 0x14000003u &&
+                loop[7] == loop[5] &&
+                memcmp(loop + 8, selection_mid, sizeof(selection_mid)) == 0 &&
+                is_ldur_x_fp(loop[10], 6u) &&
+                memcmp(loop + 11, selection_a, sizeof(selection_a)) == 0 &&
+                loop[15] == loop[10] &&
+                memcmp(loop + 16, selection_b, sizeof(selection_b)) == 0 &&
+                is_ldur_x_fp(loop[20], 2u) &&
+                IsBl(loop[21])) {
+            ++loop_hits;
+        }
+    }
+    if (loop_hits != 1u) return false;
     // The four displaced operations reload the animation enum. x16 is
     // overwritten immediately by the next constant-pool load.
     constexpr uint32_t reload[] = {0xf85c83a0, 0xb8413004, 0x8b1c8084, 0xf81a03a4};
@@ -1019,12 +1102,13 @@ bool MatchIslandPop(const ElfView& view, uintptr_t select, IslandSpringSite* sit
     // Follow its enum spill into the two forwarding calls, then the local
     // (null SF session) branch of startToTargetRect.
     uint32_t s[13]{}, load = 0;
-    uintptr_t home = 0;
     if (select < 64 || !ReadInstructions(view, select, s, 13) ||
             s[1] != 0x8b1c8021u || s[2] != 0xb8423020u || s[3] != 0x8b1c8000u ||
             s[4] != 0x37200080u || s[7] != 0x14000003u ||
             !DecodePoolObject(s[5], s[6], 0, &site->element_pool) ||
-            !DecodePoolObject(s[8], s[9], 0, &home) || home == site->element_pool ||
+            !DecodePoolObject(s[8], s[9], 0, &site->home_pool) ||
+            !site->element_pool || !site->home_pool ||
+            site->home_pool == site->element_pool ||
             s[11] != 0xf8716ba1u || s[12] != 0xb8097020u ||
             !ReadInstruction(view, select - 64, &load) || load != 0xf9403f40u ||
             !ReadInstruction(view, select - 60, &load) ||
@@ -1166,6 +1250,574 @@ bool ResolveContextualActionSite(const uint8_t* base, ContextualActionSite* site
     return true;
 }
 
+namespace {
+
+bool DecodePoolLoadPair(uint32_t add_word, uint32_t ldr_word, uint32_t reg,
+                        uint32_t* pool_offset) {
+    uintptr_t decoded = 0u;
+    if (!DecodePoolObject(add_word, ldr_word, reg, &decoded) ||
+            decoded == 0u || decoded > UINT32_MAX) {
+        return false;
+    }
+    *pool_offset = static_cast<uint32_t>(decoded);
+    return true;
+}
+
+bool MatchInterruptWrapper(const ElfView& view, uintptr_t offset,
+                           uintptr_t expected_manager_slot,
+                           uintptr_t* callee_out, uint32_t* slot_out) {
+    uint32_t code[16]{};
+    if (!ReadInstructions(view, offset, code, 16u)) return false;
+    uintptr_t slot = 0u;
+    uintptr_t join = 0u;
+    uintptr_t init_fn = 0u;
+    uintptr_t callee = 0u;
+    uint32_t init_pool = 0u;
+    if (code[0] != kDartFramePrologue ||
+            code[1] != 0xaa0f03fdu ||
+            code[2] != 0xf9403f40u ||
+            !IsLoadX0FromX0(code[3], &slot) || slot == 0u || slot > UINT32_MAX ||
+            code[4] != 0xf9402370u ||
+            code[5] != 0x6b10001fu ||
+            !DecodeBneTarget(offset + 24u, code[6], &join) || join != offset + 40u ||
+            !DecodePoolLoadPair(code[7], code[8], 2u, &init_pool) ||
+            !DecodeBlTarget(offset + 36u, code[9], &init_fn) ||
+            code[10] != 0xaa0003e1u ||
+            !DecodeBlTarget(offset + 44u, code[11], &callee) ||
+            !Contains(view, callee, 4u * 4u, PF_R | PF_X) ||
+            code[12] != 0xaa1603e0u ||
+            code[13] != 0xaa1d03efu ||
+            code[14] != 0xa8c179fdu ||
+            code[15] != 0xd65f03c0u) {
+        return false;
+    }
+    // Count calls and global static reads in the callee body to distinguish
+    // handleDynamicAnimInterruptBySystemUi from short stub wrappers.
+    uint32_t bl_count = 0u;
+    uint32_t thread_field_loads = 0u;
+    bool reads_manager = false;
+    bool after_statics = false;
+    for (uintptr_t pc = callee; pc < callee + 0x600u; pc += 4u) {
+        uint32_t word = 0u;
+        if (!ReadInstruction(view, pc, &word)) break;
+        if (pc > callee && word == kDartFramePrologue) break;
+        if (IsBl(word)) ++bl_count;
+        uintptr_t loaded = 0u;
+        if (after_statics && IsLoadX0FromX0(word, &loaded) &&
+                loaded == expected_manager_slot) {
+            reads_manager = true;
+        }
+        after_statics = word == 0xf9403f40u;
+        if (after_statics) ++thread_field_loads;
+    }
+    if (bl_count < 16u || thread_field_loads < 8u) return false;
+    // The receiver singleton and the gesture manager share a slot in some
+    // snapshots and are separate statics in others. In the latter the handler
+    // itself must read the independently resolved gesture manager.
+    if (expected_manager_slot != 0u && slot != expected_manager_slot && !reads_manager) {
+        return false;
+    }
+    *callee_out = callee;
+    *slot_out = static_cast<uint32_t>(slot);
+    return true;
+}
+
+bool MatchCachedGetxDetector(const ElfView& view, uintptr_t offset,
+                             uint32_t* detector_slot, uint32_t* getx_slot,
+                             uintptr_t* getx_find_fn, uint32_t* key_pool_off,
+                             uint32_t* getx_arg_pool_off) {
+    uint32_t c[19]{};
+    if (!ReadInstructions(view, offset, c, 19u)) return false;
+    uintptr_t det = 0u;
+    uintptr_t getx = 0u;
+    uintptr_t join = 0u;
+    uintptr_t resume = 0u;
+    uintptr_t init_fn = 0u;
+    uintptr_t find_fn = 0u;
+    uint32_t key_off = 0u;
+    if (c[0] != 0xf9403f40u || !IsLoadX0FromX0(c[1], &det) || det == 0u || det > UINT32_MAX ||
+            c[2] != 0x6b16001fu ||
+            !DecodeBneTarget(offset + 12u, c[3], &join) || join != offset + 18u * 4u ||
+            c[4] != 0xf9403f40u || !IsLoadX0FromX0(c[5], &getx) || getx == 0u || getx > UINT32_MAX ||
+            c[6] != 0xf9402370u || c[7] != 0x6b10001fu || c[8] != 0x54000061u ||
+            (c[9] & 0xffc003ffu) != 0xf9400362u ||
+            !DecodeBlTarget(offset + 40u, c[10], &init_fn) ||
+            !DecodePoolLoadPair(c[11], c[12], 16u, &key_off) ||
+            c[13] != 0xf90001f0u ||
+            (c[14] & 0xffc003ffu) != 0xf9400364u ||
+            !DecodeBlTarget(offset + 60u, c[15], &find_fn) ||
+            c[16] != 0xaa0003e1u ||
+            !DecodeBTarget(offset + 68u, c[17], &resume) || resume != offset + 19u * 4u ||
+            c[18] != 0xaa0003e1u) {
+        return false;
+    }
+    *detector_slot = static_cast<uint32_t>(det);
+    *getx_slot = static_cast<uint32_t>(getx);
+    *getx_find_fn = find_fn;
+    *key_pool_off = key_off;
+    *getx_arg_pool_off = static_cast<uint32_t>(((c[14] >> 10u) & 0xfffu) * 8u);
+    return *getx_arg_pool_off != 0u;
+}
+
+bool FindFunctionLogPair(const ElfView& view, uintptr_t before_offset,
+                         uint32_t* log_slot, uintptr_t* log_fn) {
+    uintptr_t start = before_offset;
+    for (uintptr_t step = 4u; step <= 0x100u && before_offset >= step; step += 4u) {
+        uint32_t w0 = 0u;
+        uint32_t w1 = 0u;
+        if (ReadInstruction(view, before_offset - step, &w0) &&
+                ReadInstruction(view, before_offset - step + 4u, &w1) &&
+                w0 == kDartFramePrologue && w1 == 0xaa0f03fdu) {
+            start = before_offset - step;
+            break;
+        }
+    }
+    if (start == before_offset) return false;
+    for (uintptr_t pc = start; pc + 13u * 4u <= before_offset; pc += 4u) {
+        uint32_t c[13]{};
+        if (!ReadInstructions(view, pc, c, 13u)) break;
+        uintptr_t slot = 0u;
+        uintptr_t init_fn = 0u;
+        uintptr_t fn = 0u;
+        if (c[0] == 0xf9403f40u && IsLoadX0FromX0(c[1], &slot) && slot != 0u &&
+                slot <= UINT32_MAX && c[2] == 0xf9402370u && c[3] == 0x6b10001fu &&
+                c[4] == 0x54000061u && DecodeBlTarget(pc + 24u, c[6], &init_fn) &&
+                c[7] == 0xaa0003e1u &&
+                (DecodeBlTarget(pc + 44u, c[11], &fn) ||
+                 DecodeBlTarget(pc + 48u, c[12], &fn))) {
+            *log_slot = static_cast<uint32_t>(slot);
+            *log_fn = fn;
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
+bool ResolveReturnHomePreviewSite(const uint8_t* base, ReturnHomePreviewSite* site) {
+    if (site == nullptr) return false;
+    *site = {};
+    ElfView view{};
+    if (!ParseElf(base, &view)) return false;
+
+    IslandSpringSite island{};
+    const uintptr_t expected_mgr_slot =
+            ResolveIslandSpringSite(base, &island) ? island.manager_slot : 0u;
+
+    uint32_t wrapper_count = 0u;
+    uintptr_t wrapper_offset = 0u;
+    uintptr_t callee_offset = 0u;
+    uint32_t manager_slot = 0u;
+    ForEachDartEntry(view, 16u * 4u, [&](uintptr_t offset) {
+        uintptr_t callee = 0u;
+        uint32_t slot = 0u;
+        if (MatchInterruptWrapper(view, offset, expected_mgr_slot, &callee, &slot)) {
+            wrapper_offset = offset;
+            callee_offset = callee;
+            manager_slot = slot;
+            ++wrapper_count;
+        }
+    });
+    if (wrapper_count != 1u) return false;
+
+    // Anchor on sendOpeningRemoteOpen: sets static opening flag true,
+    // increments static int counter, fetches cached detector via Get.find,
+    // and invokes detectSceneTransition(home, openSignal, app).
+    uint32_t open_count = 0u;
+    ReturnHomePreviewSite open_site{};
+    uint32_t log_slot = 0u;
+    uintptr_t log_fn = 0u;
+    ForEachExecutableWord(view, 46u * 4u, [&](uintptr_t offset, uint32_t first) {
+        if (first != 0x910082c0u) return;  // add x0, x22, #0x20 (true)
+        uint32_t pre[9]{};
+        if (!ReadInstructions(view, offset, pre, 9u) ||
+                pre[1] != 0xf9403f41u ||
+                (pre[2] & 0xffc003ffu) != 0xf9000020u ||
+                pre[3] != 0xf9403f40u ||
+                (pre[4] & 0xffc003ffu) != 0xf9400000u ||
+                pre[5] != 0x93417c01u ||
+                pre[6] != 0x36000040u ||
+                pre[7] != 0xf8407001u ||
+                pre[8] != 0x91000422u) {
+            return;
+        }
+        const uintptr_t gf = offset + 16u * 4u;
+        ReturnHomePreviewSite candidate{};
+        if (!MatchCachedGetxDetector(
+                    view, gf, &candidate.detector_slot_offset,
+                    &candidate.getx_slot_offset, &candidate.getx_find_fn_offset,
+                    &candidate.detector_getx_key_pool_offset,
+                    &candidate.getx_arg_desc_pool_offset)) {
+            return;
+        }
+        uint32_t tail[8]{};
+        const uintptr_t after = gf + 19u * 4u;
+        if (!ReadInstructions(view, after, tail, 8u)) return;
+        uintptr_t detect_fn = 0u;
+        if (!DecodePoolLoadPair(tail[0], tail[1], 2u, &candidate.home_scene_pool_offset) ||
+                !DecodePoolLoadPair(tail[2], tail[3], 3u, &candidate.open_signal_pool_offset) ||
+                !DecodePoolLoadPair(tail[4], tail[5], 5u, &candidate.app_scene_pool_offset) ||
+                (tail[6] & 0xffc003ffu) != 0xf9400364u ||
+                !DecodeBlTarget(after + 28u, tail[7], &detect_fn) ||
+                candidate.home_scene_pool_offset == candidate.app_scene_pool_offset) {
+            return;
+        }
+        candidate.arg_desc_pool_offset = static_cast<uint32_t>(((tail[6] >> 10u) & 0xfffu) * 8u);
+        if (candidate.arg_desc_pool_offset == 0u) return;
+        uint32_t cur_log_slot = 0u;
+        uintptr_t cur_log_fn = 0u;
+        if (!FindFunctionLogPair(view, offset, &cur_log_slot, &cur_log_fn)) return;
+        candidate.detect_fn_offset = detect_fn;
+        open_site = candidate;
+        log_slot = cur_log_slot;
+        log_fn = cur_log_fn;
+        ++open_count;
+    });
+    if (open_count != 1u) return false;
+
+    // Anchor on sendOpeningRemoteClose: same logger, same detector/scenes/argDesc,
+    // tail-calls detectSceneTransition(home, closeSignal, app) and returns x22.
+    uint32_t close_count = 0u;
+    uint32_t close_signal_off = 0u;
+    ForEachExecutableWord(view, 30u * 4u, [&](uintptr_t offset, uint32_t first) {
+        if (first != 0xf9403f40u) return;
+        uint32_t det_slot = 0u;
+        uint32_t getx_slot = 0u;
+        uintptr_t find_fn = 0u;
+        uint32_t key_off = 0u;
+        uint32_t getx_arg = 0u;
+        if (!MatchCachedGetxDetector(view, offset, &det_slot, &getx_slot,
+                                     &find_fn, &key_off, &getx_arg)) {
+            return;
+        }
+        if (det_slot != open_site.detector_slot_offset ||
+                getx_slot != open_site.getx_slot_offset ||
+                find_fn != open_site.getx_find_fn_offset ||
+                key_off != open_site.detector_getx_key_pool_offset ||
+                getx_arg != open_site.getx_arg_desc_pool_offset) {
+            return;
+        }
+        const uintptr_t after = offset + 19u * 4u;
+        uint32_t tail[11]{};
+        if (!ReadInstructions(view, after, tail, 11u)) return;
+        uint32_t cur_close_sig = 0u;
+        uint32_t cur_app = 0u;
+        uintptr_t detect_fn = 0u;
+        if (tail[0] != 0xf85f83a2u ||
+                !DecodePoolLoadPair(tail[1], tail[2], 3u, &cur_close_sig) ||
+                !DecodePoolLoadPair(tail[3], tail[4], 5u, &cur_app) ||
+                cur_app != open_site.app_scene_pool_offset ||
+                cur_close_sig == open_site.open_signal_pool_offset ||
+                (tail[5] & 0xffc003ffu) != 0xf9400364u ||
+                static_cast<uint32_t>(((tail[5] >> 10u) & 0xfffu) * 8u) !=
+                        open_site.arg_desc_pool_offset ||
+                !DecodeBlTarget(after + 24u, tail[6], &detect_fn) ||
+                detect_fn != open_site.detect_fn_offset ||
+                tail[7] != 0xaa1603e0u || tail[8] != 0xaa1d03efu ||
+                tail[9] != 0xa8c179fdu || tail[10] != 0xd65f03c0u) {
+            return;
+        }
+        bool stored_home = false;
+        for (uintptr_t step = 12u; step <= 0x70u && offset >= step; step += 4u) {
+            uint32_t s[3]{};
+            uint32_t pool_off = 0u;
+            if (ReadInstructions(view, offset - step, s, 3u) &&
+                    s[2] == 0xf81f83a2u &&
+                    DecodePoolLoadPair(s[0], s[1], 2u, &pool_off) &&
+                    pool_off == open_site.home_scene_pool_offset) {
+                stored_home = true;
+                break;
+            }
+        }
+        if (!stored_home) return;
+        uint32_t cur_log_slot = 0u;
+        uintptr_t cur_log_fn = 0u;
+        if (!FindFunctionLogPair(view, offset, &cur_log_slot, &cur_log_fn) ||
+                cur_log_slot != log_slot || cur_log_fn != log_fn) {
+            return;
+        }
+        close_signal_off = cur_close_sig;
+        ++close_count;
+    });
+    if (close_count != 1u || close_signal_off == 0u) return false;
+
+    open_site.interrupt_wrapper_offset = wrapper_offset;
+    open_site.interrupt_callee_offset = callee_offset;
+    open_site.manager_slot_offset = manager_slot;
+    open_site.close_signal_pool_offset = close_signal_off;
+
+    // Optional instant frame-0 blur snap: locate BlurLayerParams appState and
+    // homeState factories plus the unique setTo(mode, homeState, true) site.
+    auto decode_pp_d0 = [](uint32_t add_word, uint32_t ldr_word, uint32_t* out) {
+        if ((add_word & 0xff8003ffu) != 0x91000371u ||
+                (ldr_word & 0xffc003ffu) != 0xfd400220u) {
+            return false;
+        }
+        uintptr_t addv = (add_word >> 10u) & 0xfffu;
+        if ((add_word & 0x00400000u) != 0u) addv <<= 12u;
+        const uintptr_t off = addv + static_cast<uintptr_t>((ldr_word >> 10u) & 0xfffu) * 8u;
+        if (off == 0u || off > UINT32_MAX) return false;
+        *out = static_cast<uint32_t>(off);
+        return true;
+    };
+    struct ParamsFactory {
+        uintptr_t fn;
+        uintptr_t alloc_fn;
+        uint32_t damping_pool;
+    };
+    ParamsFactory app_factories[8]{};
+    uint32_t app_factory_count = 0u;
+    ForEachDartEntry(view, 20u * 4u, [&](uintptr_t offset) {
+        uint32_t c[20]{};
+        if (!ReadInstructions(view, offset, c, 20u)) return;
+        uintptr_t get_blur = 0u;
+        uintptr_t alloc_fn = 0u;
+        uint32_t damping_pool = 0u;
+        uint32_t response_pool = 0u;
+        if (c[0] != kDartFramePrologue || c[1] != 0xaa0f03fdu ||
+                c[2] != 0xd10021efu ||
+                !DecodeBlTarget(offset + 12u, c[3], &get_blur) ||
+                c[4] != 0xfc1f83a0u ||
+                !DecodeBlTarget(offset + 20u, c[5], &alloc_fn) ||
+                c[6] != 0xfc5f83a0u || c[7] != 0xfc007000u ||
+                c[8] != 0x1e6e1000u || c[9] != 0xfc00f000u ||
+                c[10] != 0xf801701fu ||
+                !decode_pp_d0(c[11], c[12], &damping_pool) ||
+                c[13] != 0xfc01f000u ||
+                !decode_pp_d0(c[14], c[15], &response_pool) ||
+                c[16] != 0xfc027000u || c[17] != 0xaa1d03efu ||
+                c[18] != 0xa8c179fdu || c[19] != 0xd65f03c0u) {
+            return;
+        }
+        if (app_factory_count < 8u) {
+            app_factories[app_factory_count++] = {offset, alloc_fn, damping_pool};
+        }
+    });
+    if (app_factory_count > 0u) {
+        struct HomeFactory {
+            uintptr_t fn;
+            uintptr_t alloc_fn;
+            uint32_t damping_pool;
+        };
+        HomeFactory home_factories[8]{};
+        uint32_t home_factory_count = 0u;
+        ForEachDartEntry(view, 15u * 4u, [&](uintptr_t offset) {
+            uint32_t c[15]{};
+            if (!ReadInstructions(view, offset, c, 15u)) return;
+            uintptr_t alloc_fn = 0u;
+            uint32_t damping_pool = 0u;
+            uint32_t response_pool = 0u;
+            if (c[0] != kDartFramePrologue || c[1] != 0xaa0f03fdu ||
+                    !DecodeBlTarget(offset + 8u, c[2], &alloc_fn) ||
+                    c[3] != 0xf800701fu || c[4] != 0xf800f01fu ||
+                    c[5] != 0xf801701fu ||
+                    !decode_pp_d0(c[6], c[7], &damping_pool) ||
+                    c[8] != 0xfc01f000u ||
+                    !decode_pp_d0(c[9], c[10], &response_pool) ||
+                    c[11] != 0xfc027000u || c[12] != 0xaa1d03efu ||
+                    c[13] != 0xa8c179fdu || c[14] != 0xd65f03c0u) {
+                return;
+            }
+            if (home_factory_count < 8u) {
+                home_factories[home_factory_count++] = {offset, alloc_fn, damping_pool};
+            }
+        });
+        uint32_t blur_site_count = 0u;
+        uintptr_t blur_app_fn = 0u;
+        uintptr_t blur_set_to_fn = 0u;
+        uint32_t blur_ctrl_slot = 0u;
+        uint32_t blur_ctrl_key = 0u;
+        uint32_t blur_mode_recents = 0u;
+        for (uint32_t i = 0u; i < home_factory_count; ++i) {
+            const HomeFactory& home = home_factories[i];
+            // Require a unique matching appState factory sharing alloc & damping.
+            uint32_t matching_apps = 0u;
+            uintptr_t matched_app = 0u;
+            for (uint32_t j = 0u; j < app_factory_count; ++j) {
+                if (app_factories[j].alloc_fn == home.alloc_fn &&
+                        app_factories[j].damping_pool == home.damping_pool) {
+                    matched_app = app_factories[j].fn;
+                    ++matching_apps;
+                }
+            }
+            if (matching_apps != 1u) continue;
+            ForEachExecutableWord(view, 28u, [&](uintptr_t pc, uint32_t first) {
+                uintptr_t bl_t = 0u;
+                if (!DecodeBlTarget(pc, first, &bl_t) || bl_t != home.fn) return;
+                uint32_t t[7]{};
+                uint32_t mode_off = 0u;
+                uintptr_t set_fn = 0u;
+                if (!ReadInstructions(view, pc, t, 7u) ||
+                        t[1] != 0xf85d83a1u || t[2] != 0xaa0003e3u ||
+                        !DecodePoolLoadPair(t[3], t[4], 2u, &mode_off) ||
+                        t[5] != 0x910082c5u ||
+                        !DecodeBlTarget(pc + 24u, t[6], &set_fn) ||
+                        pc < 20u * 4u) {
+                    return;
+                }
+                uint32_t g[12]{};
+                uintptr_t cur_slot = 0u;
+                uintptr_t join = 0u;
+                uintptr_t resume = 0u;
+                uint32_t cur_key = 0u;
+                uintptr_t cur_find = 0u;
+                const uintptr_t gf = pc - 13u * 4u;
+                if (!ReadInstructions(view, gf, g, 12u) ||
+                        g[0] != 0xf9403f40u || !IsLoadX0FromX0(g[1], &cur_slot) ||
+                        cur_slot == 0u || cur_slot > UINT32_MAX ||
+                        g[2] != 0x6b16001fu ||
+                        !DecodeBneTarget(gf + 12u, g[3], &join) || join != gf + 44u ||
+                        !DecodePoolLoadPair(g[4], g[5], 16u, &cur_key) ||
+                        g[6] != 0xf90001f0u ||
+                        (g[7] & 0xffc003ffu) != 0xf9400364u ||
+                        static_cast<uint32_t>(((g[7] >> 10u) & 0xfffu) * 8u) !=
+                                open_site.getx_arg_desc_pool_offset ||
+                        !DecodeBlTarget(gf + 32u, g[8], &cur_find) ||
+                        cur_find != open_site.getx_find_fn_offset ||
+                        g[9] != 0xaa0003e1u ||
+                        !DecodeBTarget(gf + 40u, g[10], &resume) || resume != gf + 48u ||
+                        g[11] != 0xaa0003e1u) {
+                    return;
+                }
+                blur_app_fn = matched_app;
+                blur_set_to_fn = set_fn;
+                blur_ctrl_slot = static_cast<uint32_t>(cur_slot);
+                blur_ctrl_key = cur_key;
+                blur_mode_recents = mode_off;
+                ++blur_site_count;
+            });
+        }
+        if (blur_site_count == 1u) {
+            // Prefer the exact LauncherBlurMode.recents enum used with
+            // blur_app_fn -> animTo(mode, params, true) in BlurViewsSceneAnimator.
+            uint32_t recents_mode = 0u;
+            uint32_t recents_hits = 0u;
+            bool recents_consistent = true;
+            ForEachExecutableWord(view, 32u, [&](uintptr_t pc, uint32_t first) {
+                uintptr_t bl_t = 0u;
+                if (!DecodeBlTarget(pc, first, &bl_t) || bl_t != blur_app_fn) return;
+                uint32_t w[8]{};
+                uint32_t cur_mode = 0u;
+                uintptr_t anim_fn = 0u;
+                if (!ReadInstructions(view, pc, w, 8u) ||
+                        !DecodePoolLoadPair(w[3], w[4], 2u, &cur_mode) ||
+                        w[5] != 0x910082c5u ||
+                        (w[6] & 0xffc003ffu) != 0xf9400364u ||
+                        static_cast<uint32_t>(((w[6] >> 10u) & 0xfffu) * 8u) !=
+                                open_site.arg_desc_pool_offset ||
+                        !DecodeBlTarget(pc + 28u, w[7], &anim_fn)) {
+                    return;
+                }
+                if (recents_hits == 0u) {
+                    recents_mode = cur_mode;
+                } else if (cur_mode != recents_mode) {
+                    recents_consistent = false;
+                }
+                ++recents_hits;
+            });
+            if (recents_hits >= 1u && recents_consistent && recents_mode != 0u) {
+                blur_mode_recents = recents_mode;
+            }
+            open_site.blur_app_params_fn_offset = blur_app_fn;
+            open_site.blur_set_to_fn_offset = blur_set_to_fn;
+            open_site.blur_ctrl_slot_offset = blur_ctrl_slot;
+            open_site.blur_ctrl_key_pool_offset = blur_ctrl_key;
+            open_site.blur_mode_recents_pool_offset = blur_mode_recents;
+        }
+    }
+
+    // Optional stale-route guard: locate popStaleAppRoute structurally via the
+    // unique `bl popStaleAppRoute; tbnz w0, #4, .+8; bl resetLauncherProperty`
+    // call site. Fails open (offset stays 0) if missing or ambiguous.
+    uintptr_t reset_entries[16]{};
+    uint32_t reset_entry_count = 0u;
+    auto add_reset_entry = [&](uintptr_t entry) {
+        for (uint32_t i = 0u; i < reset_entry_count; ++i) {
+            if (reset_entries[i] == entry) return;
+        }
+        if (reset_entry_count < 16u) {
+            reset_entries[reset_entry_count++] = entry;
+        }
+    };
+    ForEachExecutableWord(view, 32u, [&](uintptr_t pc, uint32_t first) {
+        if ((first & 0xff8003ffu) != 0x91000362u) return;  // add x2, x27, #imm
+        uint32_t c[8]{};
+        uintptr_t bl_t = 0u;
+        uint32_t p2 = 0u;
+        uint32_t p3 = 0u;
+        uint32_t p5 = 0u;
+        if (!ReadInstructions(view, pc, c, 8u) ||
+                !DecodeBlTarget(pc + 28u, c[7], &bl_t) ||
+                bl_t != open_site.detect_fn_offset ||
+                (c[6] & 0xffc003ffu) != 0xf9400364u ||
+                static_cast<uint32_t>(((c[6] >> 10u) & 0xfffu) * 8u) !=
+                        open_site.arg_desc_pool_offset ||
+                !DecodePoolLoadPair(c[0], c[1], 2u, &p2) ||
+                !DecodePoolLoadPair(c[2], c[3], 3u, &p3) ||
+                !DecodePoolLoadPair(c[4], c[5], 5u, &p5) ||
+                p2 == 0u || p2 != p5 || p3 == p2 ||
+                p2 == open_site.home_scene_pool_offset ||
+                p2 == open_site.app_scene_pool_offset) {
+            return;
+        }
+        for (uintptr_t back = 4u; back <= 0x200u && pc >= back; back += 4u) {
+            const uintptr_t entry = pc - back;
+            uint32_t word = 0u;
+            if (!ReadInstructions(view, entry, &word, 1u)) break;
+            if (word == kDartFramePrologue) {
+                add_reset_entry(entry);
+                break;
+            }
+        }
+    });
+    if (reset_entry_count > 0u) {
+        uint32_t pop_hits = 0u;
+        uintptr_t pop_offset = 0u;
+        uint32_t pop_frame = 0u;
+        ForEachExecutableWord(view, 12u, [&](uintptr_t pc, uint32_t first) {
+            uint32_t c[3]{};
+            c[0] = first;
+            if (!ReadInstructions(view, pc + 4u, c + 1, 2u) ||
+                    c[1] != 0x37200040u) {  // tbnz w0, #4, .+8
+                return;
+            }
+            uintptr_t reset_t = 0u;
+            if (!DecodeBlTarget(pc + 8u, c[2], &reset_t)) return;
+            bool is_reset = false;
+            for (uint32_t i = 0u; i < reset_entry_count; ++i) {
+                if (reset_entries[i] == reset_t) {
+                    is_reset = true;
+                    break;
+                }
+            }
+            if (!is_reset) return;
+            uintptr_t target = 0u;
+            if (!DecodeBlTarget(pc, c[0], &target)) return;
+            uint32_t p[4]{};
+            if (!ReadInstructions(view, target, p, 4u) ||
+                    p[0] != kDartFramePrologue ||
+                    p[1] != 0xaa0f03fdu ||
+                    (p[2] & 0xffc003ffu) != 0xd10001efu ||
+                    p[3] != 0xb8413080u) {  // ldur w0, [x4, #0x13]
+                return;
+            }
+            const uint32_t frame_size = (p[2] >> 10u) & 0xfffu;
+            if (frame_size == 0u) return;
+            pop_offset = target;
+            pop_frame = frame_size;
+            ++pop_hits;
+        });
+        if (pop_hits == 1u) {
+            open_site.pop_stale_route_offset = pop_offset;
+            open_site.pop_stale_route_frame_size = pop_frame;
+        }
+    }
+
+    *site = open_site;
+    return true;
+}
+
 bool ResolveDartFeatureProfile(
         const uint8_t* base, const void* snapshot_instructions,
         const void* snapshot_build_id,
@@ -1272,21 +1924,19 @@ bool ResolveDartFeatureProfile(
 
     diagnostics->stage = ResolveStage::kResolvingEditing;
     EditingCandidate editing{};
-    uintptr_t editing_refresh = 0u;
-    uintptr_t home_surface_notify = 0u;
-    uintptr_t home_surface_published = 0u;
+    HomeSurfaceLayout home_surface{};
     uint32_t editing_notify_candidates = 0u;
     ForEachDartEntry(view, 63u * 4u, [&](uintptr_t offset) {
-        uintptr_t refresh = 0u;
-        if (MatchNotifyBackStatus(view, offset, &refresh)) {
+        HomeSurfaceLayout candidate{};
+        if (MatchNotifyBackStatus(view, offset, &candidate)) {
             Increment(&editing_notify_candidates);
-            editing_refresh = refresh;
-            home_surface_notify = offset;
+            home_surface = candidate;
         }
     });
     if (editing_notify_candidates == 1u &&
-            MatchHomeSurfacePublication(view, home_surface_notify, &home_surface_published) &&
-            editing_refresh <= UINTPTR_MAX - 0x500u) {
+            MatchHomeSurfacePublication(view, &home_surface) &&
+            home_surface.refresh_offset <= UINTPTR_MAX - 0x500u) {
+        const uintptr_t editing_refresh = home_surface.refresh_offset;
         const uintptr_t refresh_end = editing_refresh + 0x500u;
         ForEachDartEntry(view, 16u * 4u, [&](uintptr_t query) {
                 if (MatchEditingQuery(view, query)) {
@@ -1379,14 +2029,15 @@ bool ResolveDartFeatureProfile(
     profile.dart_drawer_transition_epilogue_offset = drawer_epilogue;
     profile.dart_overview_enter_epilogue_offset = enter_epilogue;
     profile.dart_overview_exit_epilogue_offset = exit_epilogue;
-    profile.dart_home_surface_notify_offset = home_surface_notify;
-    profile.dart_home_surface_notify_code_size =
-            home_surface_published + 16u - home_surface_notify;
-    memcpy(storage->home_surface_notify_code, base + home_surface_notify,
+    profile.dart_home_surface_notify_offset = home_surface.notify_offset;
+    profile.dart_home_surface_notify_code_size = home_surface.code_size;
+    memcpy(storage->home_surface_notify_code, base + home_surface.notify_offset,
            profile.dart_home_surface_notify_code_size);
     profile.dart_home_surface_notify_code = storage->home_surface_notify_code;
-    profile.dart_home_surface_inactive_epilogue_offset = home_surface_notify + 53u * 4u;
-    profile.dart_home_surface_published_epilogue_offset = home_surface_published;
+    profile.dart_home_surface_inactive_epilogue_offset = home_surface.inactive_epilogue;
+    profile.dart_home_surface_published_epilogue_offset = home_surface.published_epilogue;
+    profile.dart_home_surface_interactable_offset = home_surface.interactable_offset;
+    profile.dart_home_surface_type_from_offset = home_surface.type_from_offset;
 
     diagnostics->drawer_progress_end_offset = drawer.offset;
     diagnostics->drawer_transition_complete_offset = transition_offset;
@@ -1399,10 +2050,9 @@ bool ResolveDartFeatureProfile(
     diagnostics->drawer_transition_epilogue_offset = drawer_epilogue;
     diagnostics->overview_enter_epilogue_offset = enter_epilogue;
     diagnostics->overview_exit_epilogue_offset = exit_epilogue;
-    diagnostics->home_surface_notify_offset = home_surface_notify;
-    diagnostics->home_surface_inactive_epilogue_offset =
-            profile.dart_home_surface_inactive_epilogue_offset;
-    diagnostics->home_surface_published_epilogue_offset = home_surface_published;
+    diagnostics->home_surface_notify_offset = home_surface.notify_offset;
+    diagnostics->home_surface_inactive_epilogue_offset = home_surface.inactive_epilogue;
+    diagnostics->home_surface_published_epilogue_offset = home_surface.published_epilogue;
     diagnostics->all_apps_state_slot_offset = drawer.all_apps_slot;
     diagnostics->home_state_slot_offset = drawer.home_slot;
     diagnostics->stage = ResolveStage::kComplete;

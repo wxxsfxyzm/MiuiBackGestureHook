@@ -84,4 +84,16 @@ struct SfAnimStartLayout {
 // leaves the optional return-home start rewrite disabled.
 bool ResolveSfAnimStartAnimation(const uint8_t* base, SfAnimStartLayout* layout);
 
+// Resolves app_launcher's scene_transition_signal_dispatcher::emit and the
+// zero-arg onDynamicAnimInterruptBySystemUI wrapper that emits tag 6 to wake
+// the Dart UI mutator thread safely from any thread.
+struct SceneSignalEmitLayout {
+    uintptr_t emit_offset;
+    uintptr_t interrupt_offset;
+    uint32_t signal_size;
+    uint64_t interrupt_tag;
+};
+
+bool ResolveSceneSignalEmit(const uint8_t* base, SceneSignalEmitLayout* layout);
+
 }  // namespace miui_home_runtime_profile
