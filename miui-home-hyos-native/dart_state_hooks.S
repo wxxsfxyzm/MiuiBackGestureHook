@@ -364,9 +364,15 @@ MiuiHomeHyosReturnHomePreviewHook:
 .Lrhp_dec_wake_cmd_clrex:
     clrex
 .Lrhp_exec_cmd:
-    str w12, [sp, #0x00]
+    // Restore the OS stack before calling into Dart and store cmd as a
+    // tagged Dart Smi on the Dart stack (x15). Storing cmd at [sp] is not safe
+    // across Dart/HyperGC transitions where CSP may be switched or clobbered.
+    add sp, sp, #0x20
     stp x29, x30, [x15, #-0x10]!
     mov x29, x15
+    sub x15, x15, #0x10
+    lsl x17, x12, #1
+    stp x17, x22, [x15, #0x0]
 
     // On enter preview (cmd == 1), optionally snap LauncherBlurGetxController
     // to appState (blurRadius=120, dimming=1.0) on frame 0 before firing
@@ -386,7 +392,7 @@ MiuiHomeHyosReturnHomePreviewHook:
     b.eq .Lrhp_find_detector
     // Keep params GC-rooted on the Dart stack (x15) across Get.find.
     sub x15, x15, #0x10
-    str x0, [x15, #0x0]
+    stp x0, x22, [x15, #0x0]
 
     ldr x0, [x26, #0x78]
     adrp x16, g_rhp_blur_ctrl_slot
@@ -410,7 +416,7 @@ MiuiHomeHyosReturnHomePreviewHook:
     add x16, x16, :lo12:g_rhp_blur_ctrl_key_off
     ldr w16, [x16]
     ldr x16, [x27, x16]
-    str x16, [x15, #0x0]
+    stp x16, x22, [x15, #0x0]
     adrp x16, g_rhp_getx_arg_off
     add x16, x16, :lo12:g_rhp_getx_arg_off
     ldr w16, [x16]
@@ -466,7 +472,7 @@ MiuiHomeHyosReturnHomePreviewHook:
     add x16, x16, :lo12:g_rhp_getx_key_off
     ldr w16, [x16]
     ldr x16, [x27, x16]
-    str x16, [x15, #0x0]
+    stp x16, x22, [x15, #0x0]
     adrp x16, g_rhp_getx_arg_off
     add x16, x16, :lo12:g_rhp_getx_arg_off
     ldr w16, [x16]
@@ -481,12 +487,12 @@ MiuiHomeHyosReturnHomePreviewHook:
 
 .Lrhp_have_detector:
     mov x1, x0
-    ldr w12, [sp, #0x00]
+    ldur x12, [x29, #-0x10]
     adrp x16, g_rhp_home_scene_off
     add x16, x16, :lo12:g_rhp_home_scene_off
     ldr w16, [x16]
     ldr x2, [x27, x16]
-    cmp w12, #1
+    cmp x12, #2
     b.eq .Lrhp_load_open_sig
     adrp x16, g_rhp_close_signal_off
     add x16, x16, :lo12:g_rhp_close_signal_off
@@ -508,7 +514,6 @@ MiuiHomeHyosReturnHomePreviewHook:
     adrp x16, g_rhp_detect_fn
     add x16, x16, :lo12:g_rhp_detect_fn
     ldr x16, [x16]
-    add sp, sp, #0x20
     blr x16
     leave_dart_observer g_return_home_preview_active_count
     mov x0, x22
@@ -517,7 +522,6 @@ MiuiHomeHyosReturnHomePreviewHook:
     ret
 
 .Lrhp_bail:
-    add sp, sp, #0x20
     leave_dart_observer g_return_home_preview_active_count
     mov x0, x22
     mov x15, x29
