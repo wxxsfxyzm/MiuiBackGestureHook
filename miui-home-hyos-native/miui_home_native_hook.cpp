@@ -165,6 +165,7 @@ __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_prev
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_preview_synthetic_wakeups = 0;
 __attribute__((used, visibility("hidden"))) volatile uint64_t g_return_home_preview_guard_until_cntvct = 0;
 __attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_launcher_owned_scrim_published = 0;
+__attribute__((used, visibility("hidden"))) volatile uint32_t g_return_home_handoff_binder_published = 0;
 return_home::Preview g_return_home_preview{};
 // Three missed SystemUI heartbeats.
 constexpr uint64_t kReturnHomePreviewGuardMs = 1200u;
@@ -325,6 +326,7 @@ using BundleDropFn = void (*)(void*);
 using BundleInsertBoolFn = void (*)(void*, RString*, uint8_t);
 using BundleInsertI32Fn = void (*)(void*, RString*, int32_t);
 using BundleInsertI64Fn = void (*)(void*, RString*, int64_t);
+using BundleInsertBinderFn = void (*)(void*, RString*, void*);
 using BundleGetBoolFn = uint64_t (*)(void*, const char*, size_t);
 using BundleGetI32Fn = uint64_t (*)(void*, const char*, size_t);
 using BundleGetI64Fn = NativeI64Option (*)(void*, const char*, size_t);
@@ -618,6 +620,7 @@ void ResetDartStateOwnerForProcess(int32_t process_pid) {
     AtomicStore(&g_return_home_preview_synthetic_wakeups, uint32_t{0});
     AtomicStore(&g_return_home_preview_guard_until_cntvct, uint64_t{0});
     AtomicStore(&g_return_home_launcher_owned_scrim_published, uint32_t{0});
+    AtomicStore(&g_return_home_handoff_binder_published, uint32_t{0});
     g_return_home_preview = {};
     g_island_pose = {};
     g_return_home_handoff = {};
@@ -1388,6 +1391,13 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
         __atomic_fetch_add(&g_arbiter_state_marked_count, uint32_t{1},
                            __ATOMIC_RELAXED);
         ObserveArbiterStateIntent(intent);
+        // Process the authenticated handoff/preview state before Xiaomi's
+        // synchronous fsgesture on_receive runs (which can block ~10ms+ on
+        // top-activity/region updates and let CLOSE_TO_ELEMENT start before
+        // the layer id is bound). Skip if the trampoline is already retiring.
+        const bool home_handoff =
+                AtomicLoad(&g_original_broadcast_receiver_on_receive) != nullptr &&
+                HandleReturnHomeHandoff(intent);
         // Android 17 reuses Xiaomi's protected fsgesture receiver as the
         // carrier. Its native callback owns launcher-side FSG-region refresh;
         // consuming the marked broadcast here leaves later app gestures
@@ -1403,7 +1413,6 @@ void HookBroadcastReceiverOnReceive(void* receiver, void* context, void* intent)
         }
         __atomic_fetch_add(&g_arbiter_state_passthrough_count, uint32_t{1},
                            __ATOMIC_RELAXED);
-        const bool home_handoff = HandleReturnHomeHandoff(intent);
         // Make the dispatcher the sole pending-state consumer. Queue every
         // generation-bound value so a transient send failure remains owned by
         // its retry loop instead of depending on another receiver callback.
@@ -1446,6 +1455,201 @@ bool AddBundleI64(void* bundle, const char* key, int64_t value) {
     RString owned{};
     if (insert == nullptr || !MakeOwnedRString(key, &owned)) return false;
     insert(bundle, &owned, value);
+    return true;
+}
+
+// Minimal NDK libbinder_ndk.so C ABI loaded dynamically (no DT_NEEDED edge).
+constexpr char kReturnHomeHandoffDescriptor[] =
+        "dev.codex.miuibackgesturehook.IReturnHomeHandoff";
+constexpr char kReturnHomeHandoffBinderExtra[] = "return_home_handoff_binder";
+constexpr int64_t kReturnHomeHandoffMagic = 0x4d42474852484831ll;
+constexpr int64_t kReturnHomeHandoffAckMagic = 0x4d42474841434b31ll;
+constexpr uint32_t kReturnHomeHandoffCodeBindLayer = 1u;
+constexpr uint32_t kReturnHomeHandoffCodeCommit = 2u;
+constexpr int32_t kBinderStatusOk = 0;
+constexpr int32_t kBinderStatusBadValue = -EINVAL;
+constexpr int32_t kBinderStatusPermissionDenied = -EPERM;
+constexpr int32_t kBinderStatusUnknownTransaction = -EBADMSG;
+
+struct ReturnHomeNdkBinderApi {
+    using OnCreateFn = void* (*)(void*);
+    using OnDestroyFn = void (*)(void*);
+    using OnTransactFn = int32_t (*)(void*, uint32_t, const void*, void*);
+    using ClassDefineFn = void* (*)(const char*, OnCreateFn, OnDestroyFn, OnTransactFn);
+    using NewFn = void* (*)(const void*, void*);
+    using IncStrongFn = void (*)(void*);
+    using GetCallingUidFn = uid_t (*)();
+    using ReadI32Fn = int32_t (*)(const void*, int32_t*);
+    using ReadI64Fn = int32_t (*)(const void*, int64_t*);
+    using WriteI32Fn = int32_t (*)(void*, int32_t);
+    using WriteI64Fn = int32_t (*)(void*, int64_t);
+
+    ClassDefineFn class_define = nullptr;
+    NewFn binder_new = nullptr;
+    IncStrongFn inc_strong = nullptr;
+    GetCallingUidFn get_calling_uid = nullptr;
+    ReadI32Fn read_i32 = nullptr;
+    ReadI64Fn read_i64 = nullptr;
+    WriteI32Fn write_i32 = nullptr;
+    WriteI64Fn write_i64 = nullptr;
+
+    bool complete() const {
+        return class_define != nullptr && binder_new != nullptr &&
+                inc_strong != nullptr && get_calling_uid != nullptr &&
+                read_i32 != nullptr && read_i64 != nullptr &&
+                write_i32 != nullptr && write_i64 != nullptr;
+    }
+};
+
+pthread_mutex_t g_return_home_handoff_binder_lock = PTHREAD_MUTEX_INITIALIZER;
+ReturnHomeNdkBinderApi g_return_home_ndk_binder_api{};
+void* g_return_home_handoff_binder_class = nullptr;
+void* g_return_home_handoff_binder = nullptr;
+
+void* OnReturnHomeHandoffBinderCreate(void* args) { return args; }
+void OnReturnHomeHandoffBinderDestroy(void*) {}
+
+bool AcceptReturnHomeCommit(int32_t task_id, int64_t sequence, int64_t generation,
+                            int32_t left, int32_t top, int32_t right, int32_t bottom,
+                            const char* via);
+bool BindReturnHomeLayer(int32_t task_id, int64_t sequence, int64_t generation,
+                         int32_t width, int32_t height,
+                         int32_t left, int32_t top, int32_t right, int32_t bottom,
+                         int32_t layer, const char* via);
+
+int32_t OnReturnHomeHandoffBinderTransact(void*, uint32_t code,
+                                          const void* in_parcel, void* out_parcel) {
+    if (in_parcel == nullptr || out_parcel == nullptr) {
+        return kBinderStatusBadValue;
+    }
+    const auto& api = g_return_home_ndk_binder_api;
+    if (!api.complete()) {
+        return kBinderStatusBadValue;
+    }
+    const uid_t calling_uid = api.get_calling_uid();
+    if (!VerifySystemUiUid(static_cast<int32_t>(calling_uid))) {
+        Log(ANDROID_LOG_WARN, "rejected RETURN_TO_HOME binder call from untrusted uid");
+        return kBinderStatusPermissionDenied;
+    }
+    if (code != kReturnHomeHandoffCodeBindLayer &&
+            code != kReturnHomeHandoffCodeCommit) {
+        return kBinderStatusUnknownTransaction;
+    }
+    int64_t magic = 0;
+    int64_t generation = 0;
+    int64_t sequence = 0;
+    int32_t task_id = -1;
+    int32_t layer = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+    int32_t left = 0;
+    int32_t top = 0;
+    int32_t right = 0;
+    int32_t bottom = 0;
+    if (api.read_i64(in_parcel, &magic) != kBinderStatusOk ||
+            magic != kReturnHomeHandoffMagic ||
+            api.read_i64(in_parcel, &generation) != kBinderStatusOk ||
+            api.read_i64(in_parcel, &sequence) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &task_id) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &layer) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &width) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &height) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &left) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &top) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &right) != kBinderStatusOk ||
+            api.read_i32(in_parcel, &bottom) != kBinderStatusOk ||
+            sequence <= 0 || task_id <= 0 || right <= left || bottom <= top) {
+        return kBinderStatusBadValue;
+    }
+    const bool ok = (code == kReturnHomeHandoffCodeCommit)
+            ? AcceptReturnHomeCommit(task_id, sequence, generation,
+                                     left, top, right, bottom, "binder")
+            : BindReturnHomeLayer(task_id, sequence, generation,
+                                  width, height, left, top, right, bottom,
+                                  layer, "binder");
+    if (api.write_i64(out_parcel, kReturnHomeHandoffAckMagic) != kBinderStatusOk ||
+            api.write_i32(out_parcel, ok ? 1 : 0) != kBinderStatusOk) {
+        return kBinderStatusBadValue;
+    }
+    return kBinderStatusOk;
+}
+
+void* EnsureReturnHomeHandoffBinder() {
+    void* existing = __atomic_load_n(&g_return_home_handoff_binder, __ATOMIC_ACQUIRE);
+    if (existing != nullptr) {
+        return existing;
+    }
+    pthread_mutex_lock(&g_return_home_handoff_binder_lock);
+    existing = __atomic_load_n(&g_return_home_handoff_binder, __ATOMIC_RELAXED);
+    if (existing != nullptr) {
+        pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+        return existing;
+    }
+    if (ResolveLauncherSymbol<BundleInsertBinderFn>("Bundle_insert_spibinder") == nullptr) {
+        pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+        return nullptr;
+    }
+    void* handle = dlopen("libbinder_ndk.so", RTLD_NOW | RTLD_NOLOAD);
+    if (handle == nullptr) {
+        pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+        return nullptr;
+    }
+    ReturnHomeNdkBinderApi api{};
+    api.class_define = reinterpret_cast<ReturnHomeNdkBinderApi::ClassDefineFn>(
+            dlsym(handle, "AIBinder_Class_define"));
+    api.binder_new = reinterpret_cast<ReturnHomeNdkBinderApi::NewFn>(
+            dlsym(handle, "AIBinder_new"));
+    api.inc_strong = reinterpret_cast<ReturnHomeNdkBinderApi::IncStrongFn>(
+            dlsym(handle, "AIBinder_incStrong"));
+    api.get_calling_uid = reinterpret_cast<ReturnHomeNdkBinderApi::GetCallingUidFn>(
+            dlsym(handle, "AIBinder_getCallingUid"));
+    api.read_i32 = reinterpret_cast<ReturnHomeNdkBinderApi::ReadI32Fn>(
+            dlsym(handle, "AParcel_readInt32"));
+    api.read_i64 = reinterpret_cast<ReturnHomeNdkBinderApi::ReadI64Fn>(
+            dlsym(handle, "AParcel_readInt64"));
+    api.write_i32 = reinterpret_cast<ReturnHomeNdkBinderApi::WriteI32Fn>(
+            dlsym(handle, "AParcel_writeInt32"));
+    api.write_i64 = reinterpret_cast<ReturnHomeNdkBinderApi::WriteI64Fn>(
+            dlsym(handle, "AParcel_writeInt64"));
+    if (!api.complete()) {
+        pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+        return nullptr;
+    }
+    g_return_home_ndk_binder_api = api;
+    if (g_return_home_handoff_binder_class == nullptr) {
+        g_return_home_handoff_binder_class = api.class_define(
+                kReturnHomeHandoffDescriptor,
+                OnReturnHomeHandoffBinderCreate,
+                OnReturnHomeHandoffBinderDestroy,
+                OnReturnHomeHandoffBinderTransact);
+    }
+    if (g_return_home_handoff_binder_class == nullptr) {
+        pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+        return nullptr;
+    }
+    void* binder = api.binder_new(g_return_home_handoff_binder_class, nullptr);
+    if (binder != nullptr) {
+        // Keep one permanent strong reference so concurrent transactions never
+        // observe a freed object; the payload itself is never unloaded.
+        __atomic_store_n(&g_return_home_handoff_binder, binder, __ATOMIC_RELEASE);
+        Log(ANDROID_LOG_INFO, "created synchronous RETURN_TO_HOME handoff AIBinder");
+    }
+    pthread_mutex_unlock(&g_return_home_handoff_binder_lock);
+    return binder;
+}
+
+bool AddBundleBinder(void* bundle, const char* key, void* binder) {
+    BundleInsertBinderFn insert = ResolveLauncherSymbol<BundleInsertBinderFn>(
+            "Bundle_insert_spibinder");
+    if (bundle == nullptr || key == nullptr || binder == nullptr ||
+            insert == nullptr || g_return_home_ndk_binder_api.inc_strong == nullptr) {
+        return false;
+    }
+    RString owned{};
+    if (!MakeOwnedRString(key, &owned)) return false;
+    // Verified on libapp_launcher.so: Bundle_insert_spibinder moves one caller-added strong ref.
+    g_return_home_ndk_binder_api.inc_strong(binder);
+    insert(bundle, &owned, binder);
     return true;
 }
 
@@ -1891,16 +2095,22 @@ bool PublishDartStateOwnerForCurrentGeneration(uint64_t owner_epoch) {
     }
     const uint32_t owned_scrim =
             AtomicLoad(&g_return_home_preview_ready) != 0u ? 1u : 0u;
+    void* handoff_binder = EnsureReturnHomeHandoffBinder();
+    const uint32_t binder_ready = handoff_binder != nullptr ? 1u : 0u;
     if (AtomicLoad(&g_dart_state_owner_published_epoch) == owner_epoch &&
             AtomicLoad(&g_dart_state_owner_published_generation) ==
                     generation &&
             AtomicLoad(&g_return_home_launcher_owned_scrim_published) ==
-                    owned_scrim) {
+                    owned_scrim &&
+            AtomicLoad(&g_return_home_handoff_binder_published) ==
+                    binder_ready) {
         return true;
     }
     BundleDefaultFn bundle_default = ResolveLauncherSymbol<BundleDefaultFn>(
             "Bundle_default");
     void* extras = bundle_default == nullptr ? nullptr : bundle_default();
+    const bool binder_attached = extras != nullptr && handoff_binder != nullptr &&
+            AddBundleBinder(extras, kReturnHomeHandoffBinderExtra, handoff_binder);
     const bool sent = extras != nullptr &&
             AddBundleI64(extras, kLauncherStateOwnerEpochExtra,
                          static_cast<int64_t>(owner_epoch)) &&
@@ -1916,6 +2126,8 @@ bool PublishDartStateOwnerForCurrentGeneration(uint64_t owner_epoch) {
                          __ATOMIC_RELEASE);
         __atomic_store_n(&g_return_home_launcher_owned_scrim_published,
                          owned_scrim, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_return_home_handoff_binder_published,
+                         binder_attached ? 1u : 0u, __ATOMIC_RELEASE);
         return true;
     }
     if (!sent) {
@@ -1955,12 +2167,16 @@ void PublishPendingDartStates(uint64_t owner_epoch) {
     uint32_t retry = 0u;
     const uint32_t owned_scrim_now =
             AtomicLoad(&g_return_home_preview_ready) != 0u ? 1u : 0u;
+    const uint32_t binder_ready_now =
+            __atomic_load_n(&g_return_home_handoff_binder, __ATOMIC_ACQUIRE) != nullptr ? 1u : 0u;
     if ((pending & kDartOwnerPending) != 0u &&
             (AtomicLoad(&g_dart_state_owner_published_epoch) != owner_epoch ||
              AtomicLoad(&g_dart_state_owner_published_generation) !=
                      generation ||
              AtomicLoad(&g_return_home_launcher_owned_scrim_published) !=
-                     owned_scrim_now)) {
+                     owned_scrim_now ||
+             AtomicLoad(&g_return_home_handoff_binder_published) !=
+                     binder_ready_now)) {
         retry |= kDartOwnerPending;
     }
     const uint64_t drawer = AtomicLoad(&g_drawer_state_observation);
@@ -2295,6 +2511,56 @@ void DispatchReturnHomePreview(return_home::PreviewCommand command) {
             static_cast<uint32_t>(command), rc);
 }
 
+bool AcceptReturnHomeCommit(int32_t task_id, int64_t sequence, int64_t generation,
+                            int32_t left, int32_t top, int32_t right, int32_t bottom,
+                            const char* via) {
+    pthread_mutex_lock(&g_return_home_handoff_lock);
+    const bool accepted = return_home::accept(g_return_home_handoff, g_island_pose,
+            {true, task_id, sequence, MonotonicMillis(), left / 100.0f, top / 100.0f,
+             right / 100.0f, bottom / 100.0f, generation, 0, IslandDeadline()},
+            AtomicLoad(&g_systemui_arbiter_generation));
+    if (accepted) {
+        return_home::commitPreview(g_return_home_preview, generation, sequence);
+        ArmReturnHomePopStaleGuard(600u);
+    }
+    pthread_mutex_unlock(&g_return_home_handoff_lock);
+    if (accepted) {
+        __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                "accepted RETURN_TO_HOME handoff via=%s task=%d sequence=%lld rect=%d,%d,%d,%d (x100)",
+                via, task_id, static_cast<long long>(sequence), left, top, right, bottom);
+    }
+    return accepted;
+}
+
+bool BindReturnHomeLayer(int32_t task_id, int64_t sequence, int64_t generation,
+                         int32_t width, int32_t height,
+                         int32_t left, int32_t top, int32_t right, int32_t bottom,
+                         int32_t layer, const char* via) {
+    if (layer <= 0 || width <= 0 || height <= 0 || generation <= 0 ||
+            generation != AtomicLoad(&g_systemui_arbiter_generation) ||
+            AtomicLoad(&g_island_install_state) != 3u) {
+        return false;
+    }
+    pthread_mutex_lock(&g_return_home_handoff_lock);
+    // A late wrapper notification cannot create a handoff or rearm a consumed one.
+    const bool bound = return_home::bindLayer(
+            g_return_home_handoff, g_island_pose,
+            task_id, sequence, generation,
+            AtomicLoad(&g_systemui_arbiter_generation), MonotonicMillis(),
+            width, height, left, top, right, bottom,
+            layer, AtomicLoad(&g_dart_state_owner_epoch));
+    if (bound) {
+        ArmReturnHomePopStaleGuard(600u);
+    }
+    pthread_mutex_unlock(&g_return_home_handoff_lock);
+    if (bound) {
+        __android_log_print(ANDROID_LOG_INFO, kLogTag,
+                "bound RETURN_TO_HOME via=%s task=%d layer=%d sequence=%lld",
+                via, task_id, layer, static_cast<long long>(sequence));
+    }
+    return bound;
+}
+
 // Returns true only for an authenticated SystemUI handoff intent.
 bool HandleReturnHomeHandoff(void* intent) {
     IntentGetSenderPackageFn get_sender =
@@ -2379,54 +2645,16 @@ bool HandleReturnHomeHandoff(void* intent) {
     if (!handoff) {
         int32_t width = 0, height = 0;
         if (!ReadNativeI32(extras, "return_home_width", &width) || width <= 0 ||
-                !ReadNativeI32(extras, "return_home_height", &height) || height <= 0 ||
-                generation <= 0 || generation != AtomicLoad(&g_systemui_arbiter_generation) ||
-                AtomicLoad(&g_island_install_state) != 3u) return true;
-        pthread_mutex_lock(&g_return_home_handoff_lock);
-        auto& record = g_return_home_handoff;
-        // A late wrapper notification cannot create a handoff or rearm a consumed one.
-        if (record.valid && record.layer == 0 && record.task_id == task_id &&
-                record.sequence == sequence && record.generation == generation &&
-                generation == AtomicLoad(&g_systemui_arbiter_generation) &&
-                MonotonicMillis() - record.received_ms <= return_home::kMaxAgeMs &&
-                record.left == left / 100.0f && record.top == top / 100.0f &&
-                record.right == right / 100.0f && record.bottom == bottom / 100.0f &&
-                record.right - record.left <= width && record.bottom - record.top <= height &&
-                g_island_pose.tryLock()) {
-            auto& pose = g_island_pose;
-            record.layer = layer;
-            pose.layer = layer;
-            pose.owner = AtomicLoad(&g_dart_state_owner_epoch);
-            pose.task = task_id;
-            pose.cx = (record.left + record.right) / (2.0 * width);
-            pose.cy = (record.top + record.bottom) / (2.0 * height);
-            pose.width = (record.right - record.left) / static_cast<double>(width);
-            pose.height = (record.bottom - record.top) / static_cast<double>(height);
-            pose.deadline = record.deadline;
-            AtomicStore(&pose.phase, uint32_t{IslandPose::Bound});
-            pose.unlock();
-            ArmReturnHomePopStaleGuard(600u);
-            __android_log_print(ANDROID_LOG_INFO, kLogTag,
-                    "bound RETURN_TO_HOME task=%d layer=%d sequence=%lld",
-                    task_id, layer, static_cast<long long>(sequence));
+                !ReadNativeI32(extras, "return_home_height", &height) || height <= 0) {
+            return true;
         }
-        pthread_mutex_unlock(&g_return_home_handoff_lock);
+        (void)BindReturnHomeLayer(task_id, sequence, generation,
+                                  width, height, left, top, right, bottom,
+                                  layer, "broadcast");
         return true;
     }
-    pthread_mutex_lock(&g_return_home_handoff_lock);
-    const bool accepted = return_home::accept(g_return_home_handoff, g_island_pose,
-            {true, task_id, sequence, MonotonicMillis(), left / 100.0f, top / 100.0f,
-             right / 100.0f, bottom / 100.0f, generation, 0, IslandDeadline()},
-            AtomicLoad(&g_systemui_arbiter_generation));
-    if (accepted) {
-        return_home::commitPreview(g_return_home_preview, generation, sequence);
-        ArmReturnHomePopStaleGuard(600u);
-    }
-    pthread_mutex_unlock(&g_return_home_handoff_lock);
-    if (!accepted) return true;
-    __android_log_print(ANDROID_LOG_INFO, kLogTag,
-            "accepted RETURN_TO_HOME handoff task=%d sequence=%lld rect=%d,%d,%d,%d (x100)",
-            task_id, static_cast<long long>(sequence), left, top, right, bottom);
+    (void)AcceptReturnHomeCommit(task_id, sequence, generation,
+                                 left, top, right, bottom, "broadcast");
     return true;
 }
 

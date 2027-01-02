@@ -50,6 +50,26 @@ int main() {
     assert(!takeForSfAnim(record, pose, 7, 43, 1701).valid);
     assert(!record.valid);
 
+    // bindLayer checks identity, dimensions, freshness, lock contention and single bind.
+    record = {};
+    pose = {};
+    const Record bindable{true, 88, 12, 500, 100.0f, 200.0f, 1100.0f, 2200.0f, 44, 0, 9999};
+    assert(accept(record, pose, bindable, 44));
+    assert(!bindLayer(record, pose, 89, 12, 44, 44, 520, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    assert(!bindLayer(record, pose, 88, 11, 44, 44, 520, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    assert(!bindLayer(record, pose, 88, 12, 43, 44, 520, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    assert(!bindLayer(record, pose, 88, 12, 44, 44, 520, 1200, 2670, 10100, 20000, 110000, 220000, 300, 77));
+    assert(!bindLayer(record, pose, 88, 12, 44, 44, 500 + kMaxAgeMs + 1, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    pose.lock = 1;
+    assert(!bindLayer(record, pose, 88, 12, 44, 44, 520, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    assert(record.layer == 0 && pose.phase == IslandPose::Retired);
+    pose.unlock();
+    assert(bindLayer(record, pose, 88, 12, 44, 44, 520, 1200, 2670, 10000, 20000, 110000, 220000, 300, 77));
+    assert(record.layer == 300 && pose.layer == 300 && pose.task == 88 && pose.owner == 77);
+    assert(pose.phase == IslandPose::Bound && pose.deadline == 9999);
+    assert(!bindLayer(record, pose, 88, 12, 44, 44, 525, 1200, 2670, 10000, 20000, 110000, 220000, 301, 77));
+    assert(record.layer == 300 && pose.layer == 300);
+
     Preview p{};
     using C = PreviewCommand;
     assert(startPreview(p, 42, 5) == C::Open);
