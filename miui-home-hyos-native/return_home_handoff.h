@@ -56,6 +56,43 @@ inline bool accept(Record& record, IslandPose& pose, const Record& next, int64_t
     return true;
 }
 
+// Binds a CLOSE wrapper layer ID to the exact previously accepted handoff.
+// Shared by the synchronous NDK Binder path and the broadcast fallback.
+inline bool bindLayer(Record& record, IslandPose& pose,
+                      int32_t task_id, int64_t sequence, int64_t generation,
+                      int64_t current_generation, int64_t now_ms,
+                      int32_t width, int32_t height,
+                      int32_t left_x100, int32_t top_x100,
+                      int32_t right_x100, int32_t bottom_x100,
+                      int32_t layer, uint64_t owner_epoch) {
+    if (layer <= 0 || width <= 0 || height <= 0 || generation <= 0 ||
+            generation != current_generation ||
+            right_x100 <= left_x100 || bottom_x100 <= top_x100) {
+        return false;
+    }
+    if (!record.valid || record.layer != 0 || record.task_id != task_id ||
+            record.sequence != sequence || record.generation != generation ||
+            now_ms - record.received_ms > kMaxAgeMs ||
+            record.left != left_x100 / 100.0f || record.top != top_x100 / 100.0f ||
+            record.right != right_x100 / 100.0f || record.bottom != bottom_x100 / 100.0f ||
+            record.right - record.left > width || record.bottom - record.top > height ||
+            !pose.tryLock()) {
+        return false;
+    }
+    record.layer = layer;
+    pose.layer = layer;
+    pose.owner = owner_epoch;
+    pose.task = task_id;
+    pose.cx = (record.left + record.right) / (2.0 * width);
+    pose.cy = (record.top + record.bottom) / (2.0 * height);
+    pose.width = (record.right - record.left) / static_cast<double>(width);
+    pose.height = (record.bottom - record.top) / static_cast<double>(height);
+    pose.deadline = record.deadline;
+    __atomic_store_n(&pose.phase, uint32_t{IslandPose::Bound}, __ATOMIC_RELEASE);
+    pose.unlock();
+    return true;
+}
+
 inline Record takeForSfAnim(Record& record, IslandPose& pose, int32_t task,
                             int64_t generation, int64_t now) {
     if (!record.valid || record.task_id != task) return {};

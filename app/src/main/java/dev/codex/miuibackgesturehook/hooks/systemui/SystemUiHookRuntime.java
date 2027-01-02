@@ -6494,6 +6494,18 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
     protected volatile Object returnHomePreviewAnimation;
     protected final RectF returnHomePreviewRect = new RectF();
     protected static final String EXTRA_RETURN_HOME_HANDOFF = "return_home_handoff";
+    protected static final String EXTRA_RETURN_HOME_HANDOFF_BINDER = "return_home_handoff_binder";
+    protected static final String RETURN_HOME_HANDOFF_DESCRIPTOR =
+            "dev.codex.miuibackgesturehook.IReturnHomeHandoff";
+    protected static final long RETURN_HOME_HANDOFF_MAGIC = 0x4d42474852484831L;
+    protected static final long RETURN_HOME_HANDOFF_ACK_MAGIC = 0x4d42474841434b31L;
+    protected static final int RETURN_HOME_HANDOFF_CODE_BIND_LAYER =
+            IBinder.FIRST_CALL_TRANSACTION;
+    protected static final int RETURN_HOME_HANDOFF_CODE_COMMIT =
+            IBinder.FIRST_CALL_TRANSACTION + 1;
+    protected volatile IBinder returnHomeHandoffBinder;
+    protected volatile long returnHomeHandoffBinderGeneration;
+    protected volatile long returnHomeHandoffBinderOwnerEpoch;
     protected static final String EXTRA_RETURN_HOME_LAUNCHER_OWNED_SCRIM =
             "return_home_launcher_owned_scrim";
     protected static final String EXTRA_RETURN_HOME_PREVIEW = "return_home_preview";
@@ -6911,6 +6923,9 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         stopReturnHomePreviewHeartbeat();
         returnHomeKeepAlphaSurface = null;
         returnHomeKeepAlphaTx = null;
+        returnHomeHandoffBinder = null;
+        returnHomeHandoffBinderGeneration = 0L;
+        returnHomeHandoffBinderOwnerEpoch = 0L;
         ReturnHomeHandoff handoff = returnHomeHandoff;
         Object animation = returnHomePreviewAnimation;
         if (launcherOwned && animation != null && (handoff == null || !handoff.transferred)) {
@@ -7130,8 +7145,83 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
         return null;
     }
 
+    /**
+     * Delivers commit/layer-bind synchronously to the launcher's owned NDK
+     * AIBinder before RecentsController invokes onAnimationStart(), avoiding
+     * the async fsgesture broadcast race against CLOSE_TO_ELEMENT.
+     */
+    protected boolean trySendReturnHomeHandoffBinder(ReturnHomeHandoff handoff, int layerId) {
+        IBinder binder = returnHomeHandoffBinder;
+        long binderGeneration = returnHomeHandoffBinderGeneration;
+        long binderOwnerEpoch = returnHomeHandoffBinderOwnerEpoch;
+        if (binder == null
+                || binderGeneration <= 0L
+                || binderGeneration != systemUiInputArbiterGeneration
+                || binderOwnerEpoch <= 0L
+                || binderOwnerEpoch != miuiLauncherDartStateOwnerEpoch) {
+            return false;
+        }
+        if (!binder.isBinderAlive()) {
+            if (returnHomeHandoffBinder == binder) {
+                returnHomeHandoffBinder = null;
+                returnHomeHandoffBinderGeneration = 0L;
+                returnHomeHandoffBinderOwnerEpoch = 0L;
+            }
+            return false;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(RETURN_HOME_HANDOFF_DESCRIPTOR);
+            data.writeLong(RETURN_HOME_HANDOFF_MAGIC);
+            data.writeLong(binderGeneration);
+            data.writeLong(handoff.sequence);
+            data.writeInt(handoff.taskId);
+            data.writeInt(layerId);
+            data.writeInt(handoff.startTaskRect.width());
+            data.writeInt(handoff.startTaskRect.height());
+            data.writeInt(Math.round(handoff.rect.left * 100f));
+            data.writeInt(Math.round(handoff.rect.top * 100f));
+            data.writeInt(Math.round(handoff.rect.right * 100f));
+            data.writeInt(Math.round(handoff.rect.bottom * 100f));
+            int code = layerId == 0
+                    ? RETURN_HOME_HANDOFF_CODE_COMMIT
+                    : RETURN_HOME_HANDOFF_CODE_BIND_LAYER;
+            if (!binder.transact(code, data, reply, 0) || reply.dataAvail() < 12) {
+                return false;
+            }
+            long ack = reply.readLong();
+            if (ack != RETURN_HOME_HANDOFF_ACK_MAGIC) {
+                return false;
+            }
+            int handled = reply.readInt();
+            if (handled == 0) {
+                moduleLog(Log.INFO, TAG, "Synchronous RETURN_TO_HOME binder declined"
+                        + ", taskId=" + handoff.taskId
+                        + ", layerId=" + layerId
+                        + ", sequence=" + handoff.sequence);
+            }
+            return true;
+        } catch (android.os.DeadObjectException dead) {
+            if (returnHomeHandoffBinder == binder) {
+                returnHomeHandoffBinder = null;
+                returnHomeHandoffBinderGeneration = 0L;
+                returnHomeHandoffBinderOwnerEpoch = 0L;
+            }
+            moduleLog(Log.WARN, TAG, "RETURN_TO_HOME handoff binder died; falling back", dead);
+            return false;
+        } catch (Throwable throwable) {
+            moduleLog(Log.WARN, TAG, "Synchronous RETURN_TO_HOME binder failed; falling back",
+                    throwable);
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     /** Hands the frozen geometry to the launcher native entry before its CLOSE starts. */
-    protected void sendReturnHomeHandoff(Context context, ReturnHomeHandoff handoff,
+    protected String sendReturnHomeHandoff(Context context, ReturnHomeHandoff handoff,
             SurfaceControl wrapper) {
         try {
             // The early message must still beat SfAnim. Bind the optional local
@@ -7139,7 +7229,10 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             int layerId = wrapper == null ? 0 : (Integer) invokeMethod(wrapper,
                     "getLayerId", new Class<?>[0], new Object[0]);
             if (wrapper != null && layerId <= 0) {
-                return;
+                return "skipped";
+            }
+            if (trySendReturnHomeHandoffBinder(handoff, layerId)) {
+                return "binder";
             }
             Context application = context.getApplicationContext();
             Intent intent = new Intent(systemUiInputArbiterStateAction())
@@ -7168,8 +7261,10 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                     .setShareIdentityEnabled(true)
                     .toBundle();
             application.sendBroadcast(intent, null, options);
+            return "broadcast";
         } catch (Throwable throwable) {
             moduleLog(Log.WARN, TAG, "Failed to send RETURN_TO_HOME handoff", throwable);
+            return "failed";
         }
     }
 
@@ -7288,11 +7383,12 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
             if (!handoff.launcherOwnedScrim) {
                 scheduleReturnHomeBackgroundFallback(handoff);
             }
-            sendReturnHomeHandoff((Context) readField(handoff.animation, "mContext"),
+            String via = sendReturnHomeHandoff((Context) readField(handoff.animation, "mContext"),
                     handoff, wrapper);
             moduleLog(Log.INFO, TAG, "Placed RETURN_TO_HOME card on CLOSE wrapper leash"
                     + ", taskId=" + handoff.taskId + ", wrapper=" + wrapper
                     + ", launcherOwnedScrim=" + handoff.launcherOwnedScrim
+                    + ", via=" + via
                     + ", rect=" + handoff.rect.toShortString());
         } else if (handoff.homeWrapper == null
                 && ((Integer) invokeMethod(task, "getActivityType", new Class<?>[0],
@@ -7721,6 +7817,9 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                         miuiLauncherOwnsReturnHomeScrim = false;
                         miuiLauncherOwnedScrimGeneration = 0L;
                         miuiLauncherOwnedScrimOwnerEpoch = 0L;
+                        returnHomeHandoffBinder = null;
+                        returnHomeHandoffBinderGeneration = 0L;
+                        returnHomeHandoffBinderOwnerEpoch = 0L;
                         miuiOverviewDismissPendingUntilUptime = 0L;
                         moduleLog(Log.INFO, TAG,
                                 "Adopted native launcher-state owner"
@@ -7793,6 +7892,32 @@ public abstract class SystemUiHookRuntime extends SystemUiBarFollowRuntime {
                             + ", owned=" + owned
                             + ", generation=" + systemUiInputArbiterGeneration
                             + ", ownerEpoch=" + miuiLauncherDartStateOwnerEpoch);
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
+                        && intent.hasExtra(EXTRA_RETURN_HOME_HANDOFF_BINDER)) {
+                    Bundle extras = intent.getExtras();
+                    IBinder handoffBinder = extras == null
+                            ? null : extras.getBinder(EXTRA_RETURN_HOME_HANDOFF_BINDER);
+                    long ownerEpoch = intent.getLongExtra(
+                            EXTRA_LAUNCHER_STATE_OWNER_EPOCH, 0L);
+                    long ownerGeneration = intent.getLongExtra(
+                            EXTRA_INPUT_ARBITER_GENERATION, 0L);
+                    if (handoffBinder != null && handoffBinder.isBinderAlive()
+                            && ownerEpoch > 0L
+                            && ownerEpoch == miuiLauncherDartStateOwnerEpoch
+                            && ownerGeneration == systemUiInputArbiterGeneration) {
+                        if (returnHomeHandoffBinder != handoffBinder
+                                || returnHomeHandoffBinderGeneration != ownerGeneration
+                                || returnHomeHandoffBinderOwnerEpoch != ownerEpoch) {
+                            returnHomeHandoffBinder = handoffBinder;
+                            returnHomeHandoffBinderGeneration = ownerGeneration;
+                            returnHomeHandoffBinderOwnerEpoch = ownerEpoch;
+                            moduleLog(Log.INFO, TAG,
+                                    "Adopted synchronous RETURN_TO_HOME handoff binder"
+                                            + ", generation=" + ownerGeneration
+                                            + ", ownerEpoch=" + ownerEpoch);
+                        }
+                    }
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
                         && intent.hasExtra(EXTRA_LAUNCHER_HOME_SURFACE_VISIBLE)) {
